@@ -3,6 +3,9 @@ site_description: Typed FFmpeg helpers for audio processing
 repo_url: https://github.com/rwrotson/ffkit
 repo_name: rwrotson/ffkit
 
+exclude_docs: |
+  /agents/
+
 watch:
   - src/ffkit/
   - .env.example
