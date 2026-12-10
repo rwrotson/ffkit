@@ -143,6 +143,9 @@ def _scan(  # noqa: PLR0913 - Range, level options, and the keyword-only FFmpeg 
     if end is not None:
         command += ["-t", ffmpeg_number(end - start)]
 
+    # Keep leading timestamp gaps in PCM so offsets stay relative to the selected source range.
+    command += ["-af", "aresample=async=1:first_pts=0"]
+
     # The decoded layout is forced to the probed one so frames split into channels correctly.
     command += [
         "-map",

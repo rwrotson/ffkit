@@ -98,10 +98,9 @@ def _next_ceiling(current: float, ceiling: float, peak: float, attempt: int) -> 
     """Lower the limiter ceiling by the measured overshoot, or fail when out of attempts."""
     if attempt == MAX_ATTEMPTS - 1:
         raise PeakCeilingError(f"Encoded true peak {peak:.2f} dBTP exceeds {ceiling:.2f} dBTP")
-    lowered = max(MIN_LIMITER_CEILING_DB, current - (peak - ceiling) - CEILING_MARGIN_DB)
-    if lowered <= MIN_LIMITER_CEILING_DB:
+    if current <= MIN_LIMITER_CEILING_DB:
         raise PeakCeilingError("True peak ceiling could not be reached")
-    return lowered
+    return max(MIN_LIMITER_CEILING_DB, current - (peak - ceiling) - CEILING_MARGIN_DB)
 
 
 def _encode(command: list[str], cancelled: Cancelled | None, *, timeout: float) -> None:
@@ -132,8 +131,9 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
     """Apply effects to the original source and render a separate encoded file.
 
     Source metadata is copied and ``tags`` override it. ``cover`` keeps the source cover (``True``),
-    writes no cover (``False``), or embeds an image file. Pass ``overwrite=False`` to protect an
-    existing destination at publication.
+    writes no cover (``False``), or embeds an image file. With ``cover=True``, a failed cover
+    lookup raises an error. Pass ``overwrite=False`` to protect an existing destination at
+    publication.
     """
     source, destination = Path(source), Path(destination)
     if not isinstance(cover, bool):

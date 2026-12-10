@@ -152,8 +152,9 @@ covers, and analysis results, in its own models.
   writes none (`False`), or embeds an image file. Tags of the first audio stream, where Ogg and Opus
   keep them, override container tags. A `limiter_ceiling_db` effect is verified on the
   encoded file and retried with a lower ceiling when the true peak exceeds it.
-- `extract_cover()` likewise replaces the destination only after extracting an image; without an
-  embedded image it returns `None`. `embedded_cover()` returns the image as JPEG bytes. Pass
+- `extract_cover()` replaces the destination only after extracting an image, and
+  `embedded_cover()` returns the image as JPEG bytes. Both return `None` if a successful probe
+  finds no attached picture. Cover lookup and decoding failures raise FFmpeg errors. Pass
   `overwrite=False` to `render()` or `extract_cover()` to fail if the destination exists at publication.
 - A cover is a stream with the `attached_pic` disposition, as reported by `probe().has_cover`.
   Other video streams, such as the picture of a music video, are neither kept by `render()` nor

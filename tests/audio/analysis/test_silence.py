@@ -13,7 +13,16 @@ from ffkit import (
     InvalidInputError,
     SilentAudioError,
 )
-from ffkit.audio import AudioInfo, Effects, TrimBounds, detect_trim_bounds, probe
+from ffkit.audio import (
+    AudioInfo,
+    Effects,
+    TrimBounds,
+    detect_trim_bounds,
+    measure_normalization_gain,
+    probe,
+    render,
+    stream,
+)
 
 silence_module = importlib.import_module("ffkit.audio.analysis.silence")
 
@@ -73,6 +82,62 @@ def test_trim_bounds_keep_internal_pause_and_pad_edges(tmp_path: Path) -> None:
     padded = detect_trim_bounds(source, info=probe(source))
     assert padded.start == pytest.approx(exact.start - 0.05)
     assert padded.end == pytest.approx(exact.end + 0.05)
+
+
+@pytest.mark.parametrize("epoch", [0, 10])
+def test_trim_bounds_use_source_timeline(tmp_path: Path, epoch: int) -> None:
+    source = tmp_path / "delayed-audio.mkv"
+    subprocess.run(  # noqa: S603 - Fixed FFmpeg test fixture command.
+        [  # noqa: S607 - FFmpeg is resolved from PATH.
+            "ffmpeg",
+            "-v",
+            "error",
+            "-copyts",
+            "-itsoffset",
+            str(epoch),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=48x48:duration=5",
+            "-itsoffset",
+            str(epoch + 2),
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='if(between(t,0.5,1.5),0.5*sin(2*PI*440*t),0)':s=48000:d=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "pcm_s16le",
+            str(source),
+        ],
+        check=True,
+    )
+
+    bounds = detect_trim_bounds(source)
+    assert bounds.start == pytest.approx(2.44, abs=0.02)
+    assert bounds.end == pytest.approx(3.56, abs=0.02)
+
+    manual = Effects(trim_start=bounds.start, trim_end=bounds.end)
+    automatic = Effects(trim_start=0.2, trim_end=3.8, trim_silence=True)
+    manual_output = tmp_path / "manual.mp3"
+    automatic_output = tmp_path / "automatic.mp3"
+    render(source, manual_output, effects=manual, cover=False)
+    render(source, automatic_output, effects=automatic, cover=False)
+    assert probe(automatic_output).duration == pytest.approx(1.12, abs=0.05)
+    assert automatic_output.read_bytes() == manual_output.read_bytes()
+
+    streamed = b"".join(stream(source, effects=automatic))
+    assert streamed
+    assert streamed == b"".join(stream(source, effects=manual))
+    assert measure_normalization_gain(source, effects=automatic) == measure_normalization_gain(
+        source,
+        effects=manual,
+    )
 
 
 def test_trim_bounds_clamp_padding_and_keep_short_edges(tmp_path: Path) -> None:

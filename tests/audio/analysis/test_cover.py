@@ -2,6 +2,9 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
+from ffkit import FFmpegError, FFmpegProcessError
 from ffkit.audio import embedded_cover, render
 
 
@@ -10,9 +13,27 @@ def test_embedded_cover_without_image(make_tone: Callable[..., None], tmp_path: 
     make_tone(source)
 
     assert embedded_cover(source) is None
+
+
+def test_embedded_cover_reports_probe_failure(tmp_path: Path) -> None:
     broken = tmp_path / "broken.mp3"
     broken.write_bytes(b"invalid audio")
-    assert embedded_cover(broken) is None
+
+    with pytest.raises(FFmpegProcessError):
+        embedded_cover(broken)
+
+
+def test_embedded_cover_rejects_empty_extraction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.mp3"
+    source.touch()
+    outputs = iter([b'{"streams":[{"index":1,"disposition":{"attached_pic":1}}]}', b""])
+    monkeypatch.setattr("ffkit.audio.analysis.cover.run", lambda *args, **kwargs: next(outputs))
+
+    with pytest.raises(FFmpegError, match="Could not decode embedded cover"):
+        embedded_cover(source)
 
 
 def test_embedded_cover_reads_jpeg_bytes(make_tone: Callable[..., None], tmp_path: Path) -> None:

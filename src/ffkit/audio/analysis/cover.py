@@ -2,7 +2,7 @@ import json
 
 from ffkit._ffmpeg.args import StrPath, existing_file, media_path
 from ffkit._ffmpeg.process import Cancelled, run
-from ffkit.errors import FFmpegProcessError
+from ffkit.errors import FFmpegError
 from ffkit.runtime import FFmpegRuntime
 
 
@@ -28,12 +28,7 @@ def attached_picture_index(
         "json",
         media_path(existing_file(source)),
     ]
-    try:
-        report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
-    except FFmpegProcessError:
-        # FFprobe fails when the source cannot be read; it then has no usable cover either.
-        return None
-
+    report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
     for stream in report.get("streams", []):
         if stream.get("disposition", {}).get("attached_pic") == 1:
             return int(stream["index"])
@@ -46,7 +41,7 @@ def embedded_cover(
     cancelled: Cancelled | None = None,
     runtime: FFmpegRuntime = FFmpegRuntime(),
 ) -> bytes | None:
-    """Return the first attached picture of the source as JPEG bytes."""
+    """Return the first attached picture as JPEG bytes or None when no picture is present."""
     source = existing_file(source)
     index = attached_picture_index(source, cancelled=cancelled, runtime=runtime)
     if index is None:
@@ -68,4 +63,7 @@ def embedded_cover(
         "image2pipe",
         "pipe:1",
     ]
-    return run(command, timeout=runtime.process_timeout, cancelled=cancelled) or None
+    image = run(command, timeout=runtime.process_timeout, cancelled=cancelled)
+    if not image:
+        raise FFmpegError("Could not decode embedded cover", command=command)
+    return image

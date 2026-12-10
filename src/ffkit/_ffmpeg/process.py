@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Generator, Sequence
+from contextlib import nullcontext
 from typing import IO, Literal, cast
 
 from ffkit.errors import CancelledError, FFmpegNotFoundError, FFmpegProcessError, FFmpegTimeoutError
@@ -117,65 +118,94 @@ def _wait_after_eof(
             return returncode
 
 
-def iter_output(
+def _check_timeouts(
+    command: Sequence[str],
+    *,
+    timeout: float | None,
+    deadline: float | None,
+    idle_timeout: float | None,
+    idle_since: float,
+) -> None:
+    now = time.monotonic()
+    if deadline is not None and now >= deadline:
+        raise FFmpegTimeoutError(f"Did not finish within {timeout} s", command=command)
+    if idle_timeout is not None and now - idle_since >= idle_timeout:
+        raise FFmpegTimeoutError(f"Produced no output for {idle_timeout} s", command=command)
+
+
+def _ready_chunks(
+    selector: selectors.BaseSelector,
+    wait: float | None,
+) -> Generator[tuple[int, bytes]]:
+    for key, _ in selector.select(wait):
+        chunk = os.read(key.fd, CHUNK_SIZE)
+        if chunk:
+            yield key.fd, chunk
+        else:
+            selector.unregister(key.fileobj)
+
+
+def iter_output(  # noqa: PLR0913 - Separate process controls and output options.
     command: Sequence[str],
     *,
     pipe: Literal["stdout", "stderr"] = "stdout",
     timeout: float | None = None,
     idle_timeout: float | None = None,
     cancelled: Cancelled | None = None,
+    on_stderr: Callable[[bytes], None] | None = None,
 ) -> Generator[bytes]:
     """Run a command and yield chunks of one output pipe until it exits successfully.
 
-    ``timeout`` limits the whole run, ``idle_timeout`` the time between chunks. The other pipe is
-    discarded, except that stderr is kept for the error of a failed run.
+    ``timeout`` limits the run and ``idle_timeout`` the time between yielded chunks. Stderr is
+    captured for process errors and delivered in chunks to ``on_stderr`` if supplied.
     """
     check_cancelled(cancelled)
     deadline = None if timeout is None else time.monotonic() + timeout
-    with tempfile.TemporaryFile() as errors:
+    with (
+        nullcontext() if pipe == "stderr" or on_stderr is not None else tempfile.TemporaryFile()
+    ) as errors:
         process = _spawn(
             command,
             stdout=subprocess.PIPE if pipe == "stdout" else subprocess.DEVNULL,
-            stderr=errors if pipe == "stdout" else subprocess.PIPE,
+            stderr=subprocess.PIPE if errors is None else errors,
         )
         try:
             # The selected pipe was opened with PIPE above.
             output = cast(IO[bytes], process.stdout if pipe == "stdout" else process.stderr)
+            output_fd = output.fileno()
+            stderr_fd = None if process.stderr is None else process.stderr.fileno()
 
             tail = b""
             idle_since = time.monotonic()
 
             with selectors.DefaultSelector() as selector:
                 selector.register(output, selectors.EVENT_READ)
-                while True:
+                if stderr_fd is not None and stderr_fd != output_fd:
+                    selector.register(stderr_fd, selectors.EVENT_READ)
+                while selector.get_map():
                     check_cancelled(cancelled)
-                    now = time.monotonic()
-                    if deadline is not None and now >= deadline:
-                        raise FFmpegTimeoutError(
-                            f"Did not finish within {timeout} s",
-                            command=command,
-                        )
-                    if idle_timeout is not None and now - idle_since >= idle_timeout:
-                        raise FFmpegTimeoutError(
-                            f"Produced no output for {idle_timeout} s",
-                            command=command,
-                        )
-                    if not selector.select(_poll_interval(deadline, idle_timeout, cancelled)):
-                        continue
+                    _check_timeouts(
+                        command,
+                        timeout=timeout,
+                        deadline=deadline,
+                        idle_timeout=idle_timeout,
+                        idle_since=idle_since,
+                    )
+                    wait = _poll_interval(deadline, idle_timeout, cancelled)
+                    for fd, chunk in _ready_chunks(selector, wait):
+                        if fd == stderr_fd:
+                            tail = (tail + chunk)[-ERROR_TAIL_LIMIT:]
+                            if on_stderr is not None:
+                                on_stderr(chunk)
+                        if fd == output_fd:
+                            yield chunk
 
-                    chunk = os.read(output.fileno(), CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    if pipe == "stderr":
-                        tail = (tail + chunk)[-ERROR_TAIL_LIMIT:]
-                    yield chunk
-
-                    # Time the consumer holds the generator is not FFmpeg idle time.
-                    idle_since = time.monotonic()
+                            # Time the consumer holds the generator is not FFmpeg idle time.
+                            idle_since = time.monotonic()
 
             returncode = _wait_after_eof(process, command, deadline, cancelled)
             if returncode:
-                stderr = error_tail(errors) if pipe == "stdout" else tail.decode(errors="replace")
+                stderr = tail.decode(errors="replace") if errors is None else error_tail(errors)
                 raise FFmpegProcessError(returncode, stderr, command=command)
         finally:
             stop(process, grace=1)

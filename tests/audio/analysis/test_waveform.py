@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from ffkit import CancelledError, InvalidInputError, SourceChangedError, SourceNotFoundError
@@ -97,6 +98,19 @@ def test_waveform_places_a_delayed_stereo_onset(tmp_path: Path) -> None:
     assert result.peak_levels()[15] == pytest.approx(0.5, abs=0.01)
 
 
+def test_waveform_places_peaks_on_fractional_bin_boundaries(tmp_path: Path) -> None:
+    source = tmp_path / "tail.wav"
+    _render(source, "aevalsrc=if(gte(t\\,0.9)\\,0.5\\,0):s=48000:d=1")
+
+    result = waveform(source, bins=100_000)
+
+    assert result.bin_duration == pytest.approx(0.00001)
+    (channel,) = result.channels
+    onset = next(index for index, value in enumerate(channel.maximum) if value > 0.1)
+    assert onset == pytest.approx(90_000, abs=5)
+    assert channel.maximum[-1] == pytest.approx(0.5, abs=0.001)
+
+
 @pytest.mark.parametrize("amplitude", [-0.25, 0.25])
 def test_waveform_reports_extrema_for_constant_signal(tmp_path: Path, amplitude: float) -> None:
     source = tmp_path / "constant.wav"
@@ -150,24 +164,25 @@ def test_waveform_parses_metadata_across_chunks(
     source = tmp_path / "song.wav"
     source.touch()
     momentary = ["-120.691"] * 3 + ["-20", "-inf", "-20"]
-    peaks = [
-        line
-        for frame in range(5)
-        for line in (
-            f"lavfi.astats.1.Min_level={-0.1 * (frame + 1):.6f}",
-            f"lavfi.astats.1.Max_level={0.1 * (frame + 1):.6f}",
-            "lavfi.astats.2.Min_level=nan",
-            "lavfi.astats.2.Max_level=0.050000",
-        )
-    ]
     lines = [
         "frame:0    pts:0       pts_time:0",
         *(f"lavfi.r128.M={value}" for value in momentary),
-        *peaks,
         "lavfi.r128.I=-21.000",
         "lavfi.r128.true_peak=0.500",
     ]
-    monkeypatch.setattr(waveform_module, "iter_output", lambda *args, **kwargs: _stderr(lines))
+
+    def output(
+        *args: object,
+        on_stderr: Callable[[bytes], None],
+        **kwargs: object,
+    ) -> Iterator[bytes]:
+        for chunk in _stderr(lines):
+            on_stderr(chunk)
+        samples = np.array([[-0.1, 0.0], [0.1, 0.05]] * 24_000, dtype="<f4")
+        for scale in range(1, 6):
+            yield (samples * [scale, 1]).astype("<f4").tobytes()
+
+    monkeypatch.setattr(waveform_module, "iter_output", output)
 
     result = waveform(source, bins=4, info=STEREO_INFO)
 
@@ -184,7 +199,11 @@ def test_waveform_parses_metadata_across_chunks(
 def test_waveform_without_decoded_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     source = tmp_path / "song.wav"
     source.touch()
-    monkeypatch.setattr(waveform_module, "iter_output", lambda *args, **kwargs: iter(()))
+
+    def empty(*args: object, **kwargs: object) -> Iterator[bytes]:
+        yield from ()
+
+    monkeypatch.setattr(waveform_module, "iter_output", empty)
 
     result = waveform(source, bins=3, info=STEREO_INFO)
 
@@ -199,7 +218,7 @@ def test_waveform_rejects_changed_source(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
     def change_source(*args: object, **kwargs: object) -> Iterator[bytes]:
         source.write_bytes(b"changed")
-        return iter(())
+        yield from ()
 
     monkeypatch.setattr(waveform_module, "iter_output", change_source)
     with pytest.raises(SourceChangedError, match="changed during waveform"):
@@ -228,47 +247,21 @@ def test_waveform_display_levels() -> None:
             result.loudness_levels(floor_lufs=floor)
 
 
-def test_waveform_splits_long_bins_into_bounded_frames(
-    make_tone: Callable[..., None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "tone.wav"
-    make_tone(source, duration=1)
-    expected = waveform(source, bins=2)
-    commands: list[list[str]] = []
-    original = waveform_module.iter_output
+def test_peaks_combine_fragmented_pcm_and_clamp_tail() -> None:
+    peaks = waveform_module._Peaks(2, channels=2, samples_per_bin=1.5)
+    samples = np.array([(0.1, 0.2), (-0.4, 0.3), (-0.3, -0.5), (0.9, 0.2)], dtype="<f4")
+    data = samples.tobytes()
+    for pos in range(0, len(data), 3):
+        peaks.feed(data[pos : pos + 3])
 
-    def recording(command: list[str], **kwargs: object) -> Iterator[bytes]:
-        commands.append(command)
-        return original(command, **kwargs)  # type: ignore[no-any-return]
-
-    monkeypatch.setattr(waveform_module, "MAX_FRAME_SAMPLES", 10000)
-    monkeypatch.setattr(waveform_module, "iter_output", recording)
-
-    result = waveform(source, bins=2)
-
-    graph = commands[0][commands[0].index("-filter_complex") + 1]
-    assert "asetnsamples=n=9600:" in graph
-    assert result.momentary_lufs == expected.momentary_lufs
-    for channel, reference in zip(result.channels, expected.channels, strict=True):
-        assert channel.minimum == pytest.approx(reference.minimum, abs=1e-3)
-        assert channel.maximum == pytest.approx(reference.maximum, abs=1e-3)
-
-
-def test_peaks_combine_frames_of_one_bin() -> None:
-    peaks = waveform_module._Peaks(2, frames_per_bin=2)
-
-    for level in (0.1, 0.4, 0.3, 0.2, 0.9):
-        peaks.read_line(f"lavfi.astats.1.Min_level={-level}".encode())
-        peaks.read_line(f"lavfi.astats.1.Max_level={level}".encode())
-
-    assert peaks.channels() == (ChannelPeaks(minimum=(-0.4, -0.9), maximum=(0.4, 0.9)),)
+    assert peaks.channels() == (
+        ChannelPeaks(minimum=(-0.4, -0.3), maximum=(0.1, 0.9)),
+        ChannelPeaks(minimum=(0.2, -0.5), maximum=(0.3, 0.2)),
+    )
 
 
 def test_peaks_keep_zero_for_empty_bins() -> None:
-    peaks = waveform_module._Peaks(2)
-    peaks.read_line(b"lavfi.astats.1.Min_level=0.1")
-    peaks.read_line(b"lavfi.astats.1.Max_level=0.4")
+    peaks = waveform_module._Peaks(3, channels=1, samples_per_bin=0.5)
+    peaks.feed(np.array([0.1, 0.4], dtype="<f4").tobytes())
 
-    assert peaks.channels() == (ChannelPeaks(minimum=(0.1, 0), maximum=(0.4, 0)),)
+    assert peaks.channels() == (ChannelPeaks(minimum=(0.1, 0, 0.4), maximum=(0.1, 0, 0.4)),)

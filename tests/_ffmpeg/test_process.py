@@ -18,7 +18,7 @@ from ffkit import (
     SourceNotFoundError,
 )
 from ffkit._ffmpeg.args import existing_file
-from ffkit._ffmpeg.process import ERROR_TAIL_LIMIT, error_tail, iter_output, run, stop
+from ffkit._ffmpeg.process import CHUNK_SIZE, ERROR_TAIL_LIMIT, error_tail, iter_output, run, stop
 
 
 def _python(code: str) -> list[str]:
@@ -43,6 +43,28 @@ def test_run_returns_selected_pipe() -> None:
     code = "import sys; print('out'); print('err', file=sys.stderr)"
     assert run(_python(code), timeout=30).strip() == b"out"
     assert run(_python(code), pipe="stderr", timeout=30).strip() == b"err"
+
+
+def test_stderr_callback_drains_both_pipes_and_keeps_error_tail() -> None:
+    size = 3 * CHUNK_SIZE
+    code = (
+        "import os, sys\n"
+        f"sys.stderr.buffer.write(b'x' * {size})\n"
+        "sys.stderr.flush()\n"
+        f"sys.stdout.buffer.write(b'y' * {size})\n"
+        "sys.stdout.flush()\n"
+        "os.close(1)\n"
+        "sys.stderr.write('boom')\n"
+        "raise SystemExit(3)"
+    )
+    stderr: list[bytes] = []
+    stdout: list[bytes] = []
+    with pytest.raises(FFmpegProcessError, match=r"status 3: .*boom") as error:
+        stdout.extend(iter_output(_python(code), timeout=5, on_stderr=stderr.append))
+
+    assert b"".join(stdout) == b"y" * size
+    assert b"".join(stderr) == b"x" * size + b"boom"
+    assert len(error.value.stderr) == ERROR_TAIL_LIMIT
 
 
 def test_run_closes_stdin() -> None:

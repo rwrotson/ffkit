@@ -17,16 +17,6 @@ from ffkit.audio.defaults import (
 type SilenceReference = Literal["full_scale", "peak"]
 
 
-def _as_float(value: object) -> float | None:
-    """Coerce like lax field validation; field validators report values that do not convert."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(str(value))
-    except ValueError:
-        return None
-
-
 class Effects(BaseModel):
     """Audio processing options applied to the original source."""
 
@@ -51,16 +41,11 @@ class Effects(BaseModel):
         le=-0.1,
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def valid_trim(cls, values: object) -> object:
-        """Reject trim bounds that would produce an empty interval."""
-        if isinstance(values, dict):
-            start = _as_float(values.get("trim_start", 0))
-            end = _as_float(values.get("trim_end"))
-            if start is not None and end is not None and end <= start:
-                raise ValueError("Trim end must be later than start")
-        return values
+    @model_validator(mode="after")
+    def _validate_trim(self) -> Self:
+        if self.trim_end is not None and self.trim_end <= self.trim_start:
+            raise ValueError("Trim end must be later than start")
+        return self
 
     def replace(self, **changes: object) -> Self:
         """Return a validated copy with the given fields changed."""

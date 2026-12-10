@@ -28,6 +28,7 @@ from ffkit.audio import (
     stream,
 )
 from ffkit.audio._filters import audio_filters
+from ffkit.audio.defaults import MIN_LIMITER_CEILING_DB
 from ffkit.audio.library import safe_name
 
 render_module = importlib.import_module("ffkit.audio.processing.render")
@@ -280,6 +281,31 @@ def test_render_retries_from_source(
     assert target.read_bytes() == b"existing"
 
 
+def test_render_retries_at_minimum_limiter_ceiling(
+    make_tone: Callable[..., None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.wav"
+    make_tone(source, duration=1)
+    target = tmp_path / "out.mp3"
+    measured = iter([-19.7, -20.0])
+    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: next(measured))
+    commands: list[Sequence[str]] = []
+
+    def record(command: Sequence[str], **kwargs: Any) -> Iterator[bytes]:  # noqa: ANN401
+        commands.append(command)
+        return iter_output(command, **kwargs)
+
+    monkeypatch.setattr(render_module, "iter_output", record)
+    render(source, target, effects=Effects(limiter_ceiling_db=-19.8))
+
+    assert target.exists()
+    assert len(commands) == 2
+    expected = ",".join(audio_filters(Effects(limiter_ceiling_db=MIN_LIMITER_CEILING_DB)))
+    assert commands[-1][commands[-1].index("-af") + 1] == expected
+
+
 @pytest.mark.parametrize("cancelled", [None, lambda: False])
 def test_render_keeps_only_error_tail(
     tmp_path: Path,
@@ -294,7 +320,7 @@ def test_render_keeps_only_error_tail(
     )
 
     with pytest.raises(FFmpegProcessError) as error:
-        render(source, tmp_path / "out.mp3", cancelled=cancelled)
+        render(source, tmp_path / "out.mp3", cover=False, cancelled=cancelled)
     assert error.value.returncode == 7
     assert len(error.value.stderr) == ERROR_TAIL_LIMIT
 
@@ -310,6 +336,7 @@ def test_render_encoder_timeout_kills_process(
         render(
             source,
             tmp_path / "out.mp3",
+            cover=False,
             runtime=FFmpegRuntime(process_timeout=0.2),
         )
 
@@ -358,6 +385,12 @@ def test_render_cover_choices(make_tone: Callable[..., None], tmp_path: Path) ->
     without_cover = tmp_path / "without-cover.mp3"
     render(with_cover, without_cover, cover=False)
     assert kept_cover.stat().st_size > without_cover.stat().st_size
+
+    kept_bytes = kept_cover.read_bytes()
+    broken_probe = FFmpegRuntime(ffprobe_path="ffmpeg")
+    with pytest.raises(FFmpegProcessError):
+        render(with_cover, kept_cover, runtime=broken_probe)
+    assert kept_cover.read_bytes() == kept_bytes
 
     with pytest.raises(SourceNotFoundError):
         render(source, tmp_path / "missing-cover.mp3", cover=tmp_path / "missing.jpg")

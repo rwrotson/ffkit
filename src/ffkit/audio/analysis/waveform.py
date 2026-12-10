@@ -1,5 +1,5 @@
 import math
-import re
+from contextlib import closing
 
 import numpy as np
 import numpy.typing as npt
@@ -12,9 +12,8 @@ from ffkit.audio.analysis._ebur128 import (
     EBUR128_FILTERS,
     MOMENTARY_STEP,
     MOMENTARY_WINDOW,
+    LineBuffer,
     Report,
-    finite,
-    iter_lines,
 )
 from ffkit.audio.analysis.loudness import Loudness
 from ffkit.audio.analysis.probe import AudioInfo, probe
@@ -25,10 +24,7 @@ from ffkit.runtime import FFmpegRuntime
 # ebur128 upsamples to this rate to measure true peaks.
 TRUE_PEAK_RATE = 192000
 
-# Longest astats frame; a bin longer than this is measured from several frames.
-MAX_FRAME_SAMPLES = 192000
-
-_ASTATS = re.compile(rb"lavfi\.astats\.(\d+)\.(Min|Max)_level=(\S+)")
+_PCM_DTYPE = np.dtype("<f4")
 
 
 class ChannelPeaks(BaseModel):
@@ -119,46 +115,64 @@ class _Momentary:
 
 
 class _Peaks:
-    """Per-channel minimum and maximum of astats frames, ``frames_per_bin`` frames per bin."""
+    """Reduce upsampled PCM samples into bins on the waveform time grid."""
 
-    def __init__(self, bins: int, frames_per_bin: int = 1) -> None:
+    def __init__(self, bins: int, channels: int, samples_per_bin: float) -> None:
         self.bins = bins
-        self.frames_per_bin = frames_per_bin
-        self.minimum: list[npt.NDArray[np.float64]] = []
-        self.maximum: list[npt.NDArray[np.float64]] = []
-        self.frames: list[int] = []
+        self.samples_per_bin = samples_per_bin
+        self.channel_count = channels
+        self.frame_bytes = channels * _PCM_DTYPE.itemsize
+        self.pending = b""
+        self.frames = 0
+        self.minimum = np.full((bins, channels), math.inf, dtype=np.float32)
+        self.maximum = np.full((bins, channels), -math.inf, dtype=np.float32)
 
-    def read_line(self, line: bytes) -> bool:
-        match = _ASTATS.search(line)
-        if match is None:
-            return False
-
-        channel = int(match.group(1)) - 1
-        while len(self.frames) <= channel:
-            self.minimum.append(np.full(self.bins, math.inf))
-            self.maximum.append(np.full(self.bins, -math.inf))
-            self.frames.append(0)
-
-        value = finite(match.group(3)) or 0.0
-        index = min(self.frames[channel] // self.frames_per_bin, self.bins - 1)
-        if match.group(2) == b"Min":
-            self.minimum[channel][index] = min(self.minimum[channel][index], value)
+    def feed(self, chunk: bytes) -> None:
+        data = self.pending + chunk
+        end = len(data) // self.frame_bytes * self.frame_bytes
+        self.pending = data[end:]
+        if not end:
+            return
+        samples = np.frombuffer(
+            data,
+            dtype=_PCM_DTYPE,
+            count=end // _PCM_DTYPE.itemsize,
+        ).reshape(-1, self.channel_count)
+        stop = self.frames + len(samples)
+        first = min(int(self.frames / self.samples_per_bin), self.bins - 1)
+        last = min(int((stop - 1) / self.samples_per_bin), self.bins - 1)
+        if first == last:
+            self.minimum[first] = np.fmin(self.minimum[first], np.fmin.reduce(samples, axis=0))
+            self.maximum[first] = np.fmax(self.maximum[first], np.fmax.reduce(samples, axis=0))
         else:
-            self.maximum[channel][index] = max(self.maximum[channel][index], value)
-            self.frames[channel] += 1
-        return True
+            # Use sample positions to avoid accumulating fractional samples from earlier bins.
+            positions = np.arange(self.frames, stop, dtype=np.float64)
+            indices = np.minimum(positions / self.samples_per_bin, self.bins - 1).astype(np.intp)
+            edges = np.concatenate(([0], np.flatnonzero(indices[1:] != indices[:-1]) + 1))
+            bins = indices[edges]
+            self.minimum[bins] = np.fmin(
+                self.minimum[bins],
+                np.fmin.reduceat(samples, edges, axis=0),
+            )
+            self.maximum[bins] = np.fmax(
+                self.maximum[bins],
+                np.fmax.reduceat(samples, edges, axis=0),
+            )
+        self.frames = stop
 
     def channels(self) -> tuple[ChannelPeaks, ...]:
+        if not self.frames:
+            return ()
         return tuple(
             ChannelPeaks(
                 minimum=tuple(
-                    round(float(value), 5) if value != math.inf else 0.0 for value in minimum
+                    round(float(value), 5) if math.isfinite(value) else 0.0 for value in minimum
                 ),
                 maximum=tuple(
-                    round(float(value), 5) if value != -math.inf else 0.0 for value in maximum
+                    round(float(value), 5) if math.isfinite(value) else 0.0 for value in maximum
                 ),
             )
-            for minimum, maximum in zip(self.minimum, self.maximum, strict=True)
+            for minimum, maximum in zip(self.minimum.T, self.maximum.T, strict=True)
         )
 
 
@@ -182,18 +196,12 @@ def waveform(
     fingerprint = source_fingerprint(path)
 
     rate = max(TRUE_PEAK_RATE, info.sample_rate)
-    samples_per_bin = max(1, math.ceil(info.duration * rate / bins))
-    frames_per_bin = math.ceil(samples_per_bin / MAX_FRAME_SAMPLES)
-    frame_samples = math.ceil(samples_per_bin / frames_per_bin)
+    bin_duration = info.duration / bins
     graph = ";".join(
         [
             "[0:a:0]asplit=2[loudness][peaks]",
             f"[loudness]{','.join(EBUR128_FILTERS)}[loudness_out]",
-            f"[peaks]aresample={rate},aformat=sample_fmts=fltp,"
-            f"asetnsamples=n={frame_samples}:p=0,"
-            "astats=metadata=1:reset=1:measure_overall=none"
-            ":measure_perchannel=Min_level+Max_level,"
-            "ametadata=mode=print[peaks_out]",
+            f"[peaks]aresample={rate},aformat=sample_fmts=flt[peaks_out]",
         ],
     )
 
@@ -214,28 +222,39 @@ def waveform(
         "-",
         "-map",
         "[peaks_out]",
+        "-ac",
+        str(info.channels),
+        "-c:a",
+        "pcm_f32le",
         "-f",
-        "null",
-        "-",
+        "f32le",
+        "pipe:1",
     ]
-    momentary = _Momentary(bins, info.duration / bins)
+    momentary = _Momentary(bins, bin_duration)
     report = Report(on_momentary=momentary.add)
-    peaks = _Peaks(bins, frames_per_bin)
+    peaks = _Peaks(bins, info.channels, bin_duration * rate)
+    lines = LineBuffer()
+
+    def read_stderr(chunk: bytes) -> None:
+        for line in lines.feed(chunk):
+            report.read_line(line)
+
     output = iter_output(
         command,
-        pipe="stderr",
         timeout=runtime.process_timeout,
         cancelled=cancelled,
+        on_stderr=read_stderr,
     )
-    for line in iter_lines(output):
-        if not peaks.read_line(line):
-            report.read_line(line)
+    with closing(output):
+        for chunk in output:
+            peaks.feed(chunk)
+    report.read_line(lines.pending)
 
     if source_fingerprint(path) != fingerprint:
         raise SourceChangedError("Source audio changed during waveform measurement")
 
     return Waveform(
-        bin_duration=info.duration / bins,
+        bin_duration=bin_duration,
         loudness=Loudness(
             lufs=report.lufs(),
             true_peak_db=report.true_peak_db(),

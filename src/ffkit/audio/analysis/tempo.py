@@ -1,4 +1,5 @@
 import math
+from heapq import heappop, heappush, heappush_max, heappushpop_max
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -248,6 +249,30 @@ def _support(windows: list[tuple[float, float, FloatArray]], bpm: float) -> floa
     return max(0.0, sum(values) / len(values))
 
 
+def _segment_bounds(tempi: list[float], smoothed: list[float]) -> list[int]:
+    bounds = [0]
+    lower = [tempi[0]]
+    upper: list[float] = []
+    for index in range(1, len(smoothed)):
+        reference = lower[0] if len(lower) > len(upper) else (lower[0] + upper[0]) / 2
+        hold = smoothed[index : index + TEMPO_MIN_HOLD]
+        if (
+            abs(smoothed[index] - reference) >= TEMPO_MIN_CHANGE
+            and len(hold) == TEMPO_MIN_HOLD
+            and max(hold) - min(hold) < TEMPO_MIN_CHANGE
+        ):
+            bounds.append(index)
+            lower.clear()
+            upper.clear()
+
+        # Keep the lower half as a max-heap with at most one more value than the upper half.
+        heappush(upper, heappushpop_max(lower, tempi[index]))
+        if len(upper) > len(lower):
+            heappush_max(lower, heappop(upper))
+
+    return bounds
+
+
 def _segments(
     windows: list[tuple[float, float, FloatArray]],
     tempo: float,
@@ -258,17 +283,7 @@ def _segments(
     half = SMOOTHING // 2
     smoothed = [float(np.median(tempi[max(0, i - half) : i + half + 1])) for i in range(len(tempi))]
 
-    bounds = [0]
-    for index in range(1, len(smoothed)):
-        reference = float(np.median(tempi[bounds[-1] : index]))
-        hold = smoothed[index : index + TEMPO_MIN_HOLD]
-        if (
-            abs(smoothed[index] - reference) >= TEMPO_MIN_CHANGE
-            and len(hold) == TEMPO_MIN_HOLD
-            and max(hold) - min(hold) < TEMPO_MIN_CHANGE
-        ):
-            bounds.append(index)
-
+    bounds = _segment_bounds(tempi, smoothed)
     segments: list[TempoSegment] = []
     for number, first in enumerate(bounds):
         last = bounds[number + 1] if number + 1 < len(bounds) else len(tempi)

@@ -147,6 +147,16 @@ def test_low_confidence_segments_are_empty() -> None:
     assert tempo_module._segments(windows, 100.0) == ()
 
 
+@pytest.mark.parametrize(("tempo", "bounds"), [(127.9, [0, 14]), (128.0, [0, 4, 14])])
+def test_segment_change_compares_against_exact_prefix_median(
+    tempo: float,
+    bounds: list[int],
+) -> None:
+    tempi = [120.0, 124.0, 120.0, 124.0] + [tempo] * 10 + [134.0] * 10
+
+    assert tempo_module._segment_bounds(tempi, tempi) == bounds
+
+
 def test_tempo_helpers() -> None:
     values = np.array([0.0, 1.0, 2.0])
     assert tempo_module._refine(values, 1) == 1.0

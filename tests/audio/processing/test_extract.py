@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ffkit import FFmpegTimeoutError, InvalidInputError
+from ffkit import FFmpegProcessError, FFmpegTimeoutError, InvalidInputError
 from ffkit.audio import extract_cover, render
 
 
@@ -15,6 +15,18 @@ def test_extract_cover_without_image(make_tone: Callable[..., None], tmp_path: P
 
     assert extract_cover(source, target) is None
     assert not target.exists()
+
+
+def test_extract_cover_probe_failure_preserves_destination(tmp_path: Path) -> None:
+    source = tmp_path / "broken.mp3"
+    source.write_bytes(b"invalid audio")
+    target = tmp_path / "cover.jpg"
+    target.write_bytes(b"previous cover")
+
+    with pytest.raises(FFmpegProcessError):
+        extract_cover(source, target)
+
+    assert target.read_bytes() == b"previous cover"
 
 
 def test_extract_cover_timeout_removes_partial_file(

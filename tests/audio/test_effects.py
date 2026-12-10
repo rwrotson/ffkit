@@ -35,13 +35,23 @@ def test_effects_replace_validates_and_keeps_original() -> None:
 
 @pytest.mark.parametrize(
     "data",
-    [{"trim_start": "5", "trim_end": "3"}, {"trim_start": 5, "trim_end": "5.0"}],
+    [
+        {"trim_start": "5", "trim_end": "3"},
+        {"trim_start": 5, "trim_end": "5.0"},
+        {"trim_start": True, "trim_end": 0.5},
+        {"trim_start": 2, "trim_end": True},
+    ],
 )
-def test_effects_reject_invalid_trim_from_strings(data: dict[str, object]) -> None:
+def test_effects_reject_invalid_trim_after_coercion(data: dict[str, object]) -> None:
     with pytest.raises(ValidationError, match="Trim end must be later"):
         Effects.model_validate(data)
     with pytest.raises(ValidationError, match="Trim end must be later"):
         Effects.model_validate_json(json.dumps(data))
+
+
+def test_effects_replace_rejects_invalid_trim_after_coercion() -> None:
+    with pytest.raises(ValidationError, match="Trim end must be later"):
+        Effects(trim_end=0.5).replace(trim_start=True)
 
 
 def test_effects_report_unconvertible_trim_as_field_error() -> None:

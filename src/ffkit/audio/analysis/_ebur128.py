@@ -27,17 +27,27 @@ _LINEAR_PEAK = re.compile(rb"lavfi\.r128\.true_peak=(\S+)")
 _SUMMARY_PEAK = re.compile(rb"^\s*Peak:\s+(\S+) dBFS")
 
 
-def iter_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
-    """Split output chunks into lines; the last, possibly empty, line has no terminator."""
-    pending = b""
-    for chunk in chunks:
-        lines = (pending + chunk).split(b"\n")
+@dataclass
+class LineBuffer:
+    """Split chunks into lines and keep the last unterminated line."""
+
+    pending: bytes = b""
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        """Return complete lines from a chunk."""
+        lines = (self.pending + chunk).split(b"\n")
 
         # Bound memory when FFmpeg writes a long line without a newline.
-        pending = lines.pop()[-LINE_LIMIT:]
+        self.pending = lines.pop()[-LINE_LIMIT:]
+        return lines
 
-        yield from lines
-    yield pending
+
+def iter_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
+    """Split output chunks into lines; the last, possibly empty, line has no terminator."""
+    lines = LineBuffer()
+    for chunk in chunks:
+        yield from lines.feed(chunk)
+    yield lines.pending
 
 
 @dataclass
