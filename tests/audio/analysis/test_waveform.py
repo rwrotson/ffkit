@@ -97,6 +97,17 @@ def test_waveform_places_a_delayed_stereo_onset(tmp_path: Path) -> None:
     assert result.peak_levels()[15] == pytest.approx(0.5, abs=0.01)
 
 
+@pytest.mark.parametrize("amplitude", [-0.25, 0.25])
+def test_waveform_reports_extrema_for_constant_signal(tmp_path: Path, amplitude: float) -> None:
+    source = tmp_path / "constant.wav"
+    _render(source, f"aevalsrc={amplitude}:s=48000:d=1")
+
+    (channel,) = waveform(source, bins=4).channels
+
+    assert channel.minimum == pytest.approx((amplitude,) * 4, abs=0.001)
+    assert channel.maximum == pytest.approx((amplitude,) * 4, abs=0.001)
+
+
 def test_waveform_of_short_and_silent_audio(tmp_path: Path) -> None:
     short = tmp_path / "short.wav"
     silent = tmp_path / "silent.wav"
@@ -253,3 +264,11 @@ def test_peaks_combine_frames_of_one_bin() -> None:
         peaks.read_line(f"lavfi.astats.1.Max_level={level}".encode())
 
     assert peaks.channels() == (ChannelPeaks(minimum=(-0.4, -0.9), maximum=(0.4, 0.9)),)
+
+
+def test_peaks_keep_zero_for_empty_bins() -> None:
+    peaks = waveform_module._Peaks(2)
+    peaks.read_line(b"lavfi.astats.1.Min_level=0.1")
+    peaks.read_line(b"lavfi.astats.1.Max_level=0.4")
+
+    assert peaks.channels() == (ChannelPeaks(minimum=(0.1, 0), maximum=(0.4, 0)),)

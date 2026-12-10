@@ -47,12 +47,13 @@ def test_ensure_distinct_detects_the_same_file(tmp_path: Path) -> None:
 
 
 def test_temporary_sibling_is_unique_and_hidden(tmp_path: Path) -> None:
-    destination = tmp_path / "out.mp3"
+    destination = tmp_path / f"{'x' * 251}.mp3"
 
     first = temporary_sibling(destination, ".mp3")
     second = temporary_sibling(destination, ".mp3")
 
     assert first != second
     assert first.parent == tmp_path
-    assert first.name.startswith(".out.")
+    assert first.name.startswith(".")
     assert first.name.endswith(".tmp.mp3")
+    assert len(first.name.encode()) < len(destination.name.encode())

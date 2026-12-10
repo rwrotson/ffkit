@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ffkit import FFmpegProcessError, NoAudioError, SourceNotFoundError
+from ffkit import CancelledError, FFmpegProcessError, NoAudioError, SourceNotFoundError
 from ffkit.audio import detect_trim_bounds, estimate_tempo, measure_loudness, probe, render, stream
 
 STREAM = {"codec_type": "audio", "codec_name": "pcm_s16le", "sample_rate": "44100", "channels": 1}
@@ -23,6 +23,57 @@ def test_probe_reads_real_audio(make_tone: Callable[..., None], tmp_path: Path) 
     assert info.codec == "pcm_s16le"
     assert info.bit_rate == 705600
     assert not info.has_cover
+
+
+def test_probe_prefers_first_audio_duration_in_video(tmp_path: Path) -> None:
+    source = tmp_path / "different-durations.mp4"
+    subprocess.run(  # noqa: S603 - Fixed FFmpeg fixture command.
+        [  # noqa: S607 - FFmpeg is resolved from PATH.
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=64x64:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-y",
+            str(source),
+        ],
+        check=True,
+    )
+
+    assert probe(source).duration == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.parametrize("stream_duration", [None, "N/A", "NaN", "inf", "0"])
+def test_probe_uses_container_duration_as_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_duration: str | None,
+) -> None:
+    source = tmp_path / "source.wav"
+    source.touch()
+    stream = STREAM if stream_duration is None else {**STREAM, "duration": stream_duration}
+    result = json.dumps({"streams": [stream], "format": {"duration": "2"}}).encode()
+    monkeypatch.setattr("ffkit.audio.analysis.probe.run", lambda *args, **kwargs: result)
+
+    assert probe(source).duration == 2.0
+
+
+def test_probe_respects_cancellation(make_tone: Callable[..., None], tmp_path: Path) -> None:
+    source = tmp_path / "tone.wav"
+    make_tone(source)
+
+    with pytest.raises(CancelledError):
+        probe(source, cancelled=lambda: True)
 
 
 def test_probe_reads_audio_stream_tags(tmp_path: Path) -> None:

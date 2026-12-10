@@ -66,8 +66,12 @@ def input_file(path: Path) -> Path:
 
 def output_file(path: Path, force: bool) -> Path:
     """Resolve an output path and enforce overwrite protection."""
-    path = path.expanduser().resolve()
-    if path.exists() and not force:
+    path = path.expanduser()
+    if force:
+        return path.resolve()
+
+    path = path.parent.resolve() / path.name
+    if path.exists(follow_symlinks=False):
         raise ValueError(f"Output already exists: {path}; use --force")
     return path
 

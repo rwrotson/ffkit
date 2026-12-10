@@ -50,6 +50,18 @@ def test_trim_bounds_of_full_tone(make_tone: Callable[..., None], tmp_path: Path
     assert detect_trim_bounds(source) == TrimBounds(start=0.0)
 
 
+@pytest.mark.parametrize("duration", [0.005, 0.015])
+def test_trim_bounds_keep_short_audible_input(
+    make_tone: Callable[..., None],
+    tmp_path: Path,
+    duration: float,
+) -> None:
+    source = tmp_path / "short-tone.wav"
+    make_tone(source, duration=duration)
+
+    assert detect_trim_bounds(source, min_duration=0, padding=0) == TrimBounds(start=0.0)
+
+
 def test_trim_bounds_keep_internal_pause_and_pad_edges(tmp_path: Path) -> None:
     source = make_audio(tmp_path / "edges.flac", SILENCE, TONE, SILENCE, TONE, SILENCE)
 
@@ -212,8 +224,9 @@ def test_level_meter_handles_short_and_empty_input() -> None:
         threshold_db=-50,
         reference="full_scale",
         block_seconds=0.01,
+        decoded=0.004,
     )
-    assert span == (0.0, 0.01)
+    assert span == (0.0, 0.004)
 
 
 def test_resolve_silence_trim_uses_trimmed_range(tmp_path: Path) -> None:

@@ -24,6 +24,11 @@ class CLIGroup(TyperGroup):
             return super().invoke(ctx)
         except typer.Exit:
             raise
+        except typer.TyperException as error:
+            if ctx.params.get("output_format") != OutputFormat.json:
+                raise
+            report_error(OutputFormat.json, type(error).__name__, error.format_message())
+            raise typer.Exit(error.exit_code) from error
         except (FFKitError, ValueError, OSError) as error:
             # Invalid input is a usage error; FFmpeg and other failures are processing errors.
             code = 2 if isinstance(error, (ValueError, FileNotFoundError)) else 1
@@ -59,6 +64,9 @@ def root(
         raise typer.Exit()
 
     if ctx.invoked_subcommand is None:
+        if output_format == OutputFormat.json:
+            ctx.fail("Missing command.")
+
         # A missing command is a usage error, as in Click groups without this callback.
         typer.echo(ctx.get_help())
         raise typer.Exit(2)

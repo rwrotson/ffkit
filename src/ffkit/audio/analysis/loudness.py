@@ -1,16 +1,17 @@
+import math
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ffkit._ffmpeg.args import StrPath, existing_file, media_path, source_fingerprint
-from ffkit._ffmpeg.process import Cancelled, iter_output
+from ffkit._ffmpeg.process import Cancelled, check_cancelled, iter_output
 from ffkit.audio._filters import audio_filters
 from ffkit.audio.analysis._ebur128 import EBUR128_FILTERS, Report, iter_lines
 from ffkit.audio.analysis.probe import audio_stream_required
 from ffkit.audio.analysis.silence import resolve_silence_trim
 from ffkit.audio.defaults import DEFAULT_PEAK_CEILING_DB, DEFAULT_TARGET_LUFS
 from ffkit.audio.effects import Effects
-from ffkit.errors import SilentAudioError, SourceChangedError
+from ffkit.errors import InvalidInputError, SilentAudioError, SourceChangedError
 from ffkit.runtime import FFmpegRuntime
 
 
@@ -39,6 +40,32 @@ def measure_loudness(
 
     Mono audio is measured as dual-mono, as it plays on two speakers.
     """
+    report, fingerprint = _measure_report(source, filters, cancelled=cancelled, runtime=runtime)
+    return Loudness(
+        lufs=report.lufs(),
+        true_peak_db=report.true_peak_db(),
+        fingerprint=None if filters else fingerprint,
+    )
+
+
+def measure_true_peak(
+    source: StrPath,
+    *,
+    cancelled: Cancelled | None = None,
+    runtime: FFmpegRuntime = FFmpegRuntime(),
+) -> float | None:
+    """Measure true peak, including negative infinity for digital silence."""
+    report, _ = _measure_report(source, (), cancelled=cancelled, runtime=runtime)
+    return report.decoded_peak_db()
+
+
+def _measure_report(
+    source: StrPath,
+    filters: Sequence[str],
+    *,
+    cancelled: Cancelled | None,
+    runtime: FFmpegRuntime,
+) -> tuple[Report, tuple[int, int, int]]:
     source = existing_file(source)
     fingerprint = source_fingerprint(source)
     chain = [*filters, *EBUR128_FILTERS]
@@ -67,18 +94,19 @@ def measure_loudness(
         timeout=runtime.process_timeout,
         cancelled=cancelled,
     )
-    with audio_stream_required(source, runtime=runtime):
+    with audio_stream_required(source, cancelled=cancelled, runtime=runtime):
         for line in iter_lines(output):
             report.read_line(line)
 
     if source_fingerprint(source) != fingerprint:
         raise SourceChangedError("Source audio changed during loudness measurement")
 
-    return Loudness(
-        lufs=report.lufs(),
-        true_peak_db=report.true_peak_db(),
-        fingerprint=None if filters else fingerprint,
-    )
+    return report, fingerprint
+
+
+def _validate_gain_limits(target_lufs: float, peak_ceiling_db: float) -> None:
+    if not (math.isfinite(target_lufs) and math.isfinite(peak_ceiling_db)):
+        raise InvalidInputError("Loudness target and true peak ceiling must be finite")
 
 
 def gain_for_target(
@@ -88,6 +116,7 @@ def gain_for_target(
     peak_ceiling_db: float = DEFAULT_PEAK_CEILING_DB,
 ) -> float:
     """Return a fixed gain in 0.1 dB steps that reaches the target within the peak ceiling."""
+    _validate_gain_limits(target_lufs, peak_ceiling_db)
     lufs, peak = loudness.lufs, loudness.true_peak_db
     if lufs is None:
         raise SilentAudioError("Cannot measure track loudness")
@@ -117,6 +146,7 @@ def measure_normalization_gain(  # noqa: PLR0913 - Gain options, cache, and FFmp
     ``known`` is used instead of measuring only when no filters apply and its fingerprint matches
     the source file's size, mtime, and ctime.
     """
+    _validate_gain_limits(target_lufs, peak_ceiling_db)
     source = existing_file(source)
     measured = (effects or Effects()).replace(
         gain_db=0,
@@ -129,6 +159,7 @@ def measure_normalization_gain(  # noqa: PLR0913 - Gain options, cache, and FFmp
     filters = audio_filters(measured)
 
     if not filters and known is not None and known.fingerprint == fingerprint:
+        check_cancelled(cancelled)
         loudness = known
     else:
         loudness = measure_loudness(source, filters=filters, cancelled=cancelled, runtime=runtime)

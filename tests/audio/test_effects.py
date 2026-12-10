@@ -61,3 +61,17 @@ def test_effects_silence_min_duration_defaults_and_validation() -> None:
     assert Effects(silence_min_duration=0).silence_min_duration == 0
     with pytest.raises(ValidationError, match="silence_min_duration"):
         Effects(silence_min_duration=-1)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("gain_db", float("nan")),
+        ("trim_start", float("inf")),
+        ("trim_end", float("inf")),
+        ("silence_min_duration", float("inf")),
+    ],
+)
+def test_effects_reject_nonfinite_values(field: str, value: float) -> None:
+    with pytest.raises(ValidationError, match=field):
+        Effects.model_validate({field: value})

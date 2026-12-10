@@ -24,7 +24,7 @@ def test_filters_keep_order() -> None:
         "atrim=start=1.0:end=4.0",
         "asetpts=PTS-STARTPTS",
         "volume=5.0dB",
-        "loudnorm=I=-14.0:TP=-1:LRA=11",
+        "loudnorm=I=-14.0:TP=-1:LRA=11:dual_mono=true",
         "alimiter=limit=0.89125094:level=false:latency=true",
     ]
 
@@ -35,7 +35,7 @@ def test_filters_keep_order() -> None:
     )
 
     assert audio_filters(effects, sample_rate=44100)[3:5] == [
-        "loudnorm=I=-14.0:TP=-1:LRA=11",
+        "loudnorm=I=-14.0:TP=-1:LRA=11:dual_mono=true",
         "aresample=44100",
     ]
     assert audio_filters(Effects(gain_db=1), sample_rate=44100) == ["volume=1.0dB"]

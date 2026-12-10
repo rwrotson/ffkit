@@ -22,7 +22,7 @@ def audio_filters(effects: Effects, *, sample_rate: int | None = None) -> list[s
     if effects.normalize_lufs is not None:
         filters.append(
             f"loudnorm=I={ffmpeg_number(effects.normalize_lufs)}"
-            f":TP={LOUDNORM_TRUE_PEAK_DB}:LRA={LOUDNORM_RANGE}",
+            f":TP={LOUDNORM_TRUE_PEAK_DB}:LRA={LOUDNORM_RANGE}:dual_mono=true",
         )
         if sample_rate is not None:
             filters.append(f"aresample={sample_rate}")

@@ -1,4 +1,3 @@
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -7,22 +6,19 @@ from ffkit._ffmpeg.args import (
     ensure_distinct,
     existing_file,
     media_path,
+    publish_output,
     temporary_sibling,
 )
-from ffkit._ffmpeg.process import Cancelled, iter_output
+from ffkit._ffmpeg.process import Cancelled, check_cancelled, iter_output
 from ffkit.audio._filters import audio_filters
 from ffkit.audio.analysis.cover import attached_picture_index
-from ffkit.audio.analysis.loudness import measure_loudness
+from ffkit.audio.analysis.loudness import measure_true_peak
 from ffkit.audio.analysis.probe import audio_stream_required, probe
 from ffkit.audio.analysis.silence import resolve_silence_trim
 from ffkit.audio.defaults import MIN_LIMITER_CEILING_DB
 from ffkit.audio.effects import Effects
 from ffkit.audio.encoding import Encoding, Mp3Encoding
-from ffkit.errors import (
-    CancelledError,
-    FFmpegError,
-    PeakCeilingError,
-)
+from ffkit.errors import FFmpegError, PeakCeilingError
 from ffkit.runtime import FFmpegRuntime
 
 MAX_ATTEMPTS = 5
@@ -41,7 +37,17 @@ def _command_parts(
 
     ``cover`` is an image file, the stream index of the source cover, or None for no cover.
     """
-    inputs = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", media_path(source)]
+    inputs = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-abort_on",
+        "empty_output_stream",
+        "-i",
+        media_path(source),
+    ]
     if cover is None:
         inputs.extend(["-vn", "-map", "0:a:0"])
     elif isinstance(cover, Path):
@@ -88,11 +94,6 @@ def _command_parts(
     return inputs, outputs
 
 
-def _check_cancelled(cancelled: Cancelled | None) -> None:
-    if cancelled is not None and cancelled():
-        raise CancelledError("Operation cancelled")
-
-
 def _next_ceiling(current: float, ceiling: float, peak: float, attempt: int) -> float:
     """Lower the limiter ceiling by the measured overshoot, or fail when out of attempts."""
     if attempt == MAX_ATTEMPTS - 1:
@@ -110,9 +111,10 @@ def _encode(command: list[str], cancelled: Cancelled | None, *, timeout: float) 
 
 def _check_paths(source: Path, destination: Path, cover: Path | bool) -> None:
     existing_file(source)
+    ensure_distinct(source, destination)
     if isinstance(cover, Path):
         existing_file(cover)
-    ensure_distinct(source, destination)
+        ensure_distinct(cover, destination, input_name="cover")
 
 
 def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runtime.
@@ -123,13 +125,15 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
     tags: Mapping[str, str] | None = None,
     cover: StrPath | bool = True,
     encoding: Encoding = Mp3Encoding(),
+    overwrite: bool = True,
     cancelled: Cancelled | None = None,
     runtime: FFmpegRuntime = FFmpegRuntime(),
 ) -> None:
     """Apply effects to the original source and render a separate encoded file.
 
     Source metadata is copied and ``tags`` override it. ``cover`` keeps the source cover (``True``),
-    writes no cover (``False``), or embeds an image file.
+    writes no cover (``False``), or embeds an image file. Pass ``overwrite=False`` to protect an
+    existing destination at publication.
     """
     source, destination = Path(source), Path(destination)
     if not isinstance(cover, bool):
@@ -143,7 +147,7 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
     if isinstance(cover, Path):
         cover_input = cover
     elif cover:
-        cover_input = attached_picture_index(source, runtime=runtime)
+        cover_input = attached_picture_index(source, cancelled=cancelled, runtime=runtime)
     inputs, outputs = _command_parts(
         source,
         tags or {},
@@ -155,7 +159,7 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
 
     try:
         info = (
-            probe(source, runtime=runtime)
+            probe(source, cancelled=cancelled, runtime=runtime)
             if effects.trim_silence or effects.normalize_lufs is not None
             else None
         )
@@ -167,7 +171,7 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
             attempt_effects = effects.replace(limiter_ceiling_db=effective_ceiling)
             filters = audio_filters(attempt_effects, sample_rate=sample_rate)
             command = [*inputs, *(["-af", ",".join(filters)] if filters else [])]
-            with audio_stream_required(source, runtime=runtime):
+            with audio_stream_required(source, cancelled=cancelled, runtime=runtime):
                 _encode(
                     [*command, *outputs, media_path(temporary)],
                     cancelled,
@@ -176,15 +180,15 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
 
             if ceiling is None or effective_ceiling is None:
                 break
-            _check_cancelled(cancelled)
-            peak = measure_loudness(temporary, cancelled=cancelled, runtime=runtime).true_peak_db
+            check_cancelled(cancelled)
+            peak = measure_true_peak(temporary, cancelled=cancelled, runtime=runtime)
             if peak is None:
                 raise FFmpegError("Could not measure encoded true peak")
             if peak <= ceiling:
                 break
             effective_ceiling = _next_ceiling(effective_ceiling, ceiling, peak, attempt)
 
-        _check_cancelled(cancelled)
-        os.replace(temporary, destination)
+        check_cancelled(cancelled)
+        publish_output(temporary, destination, overwrite=overwrite)
     finally:
         temporary.unlink(missing_ok=True)

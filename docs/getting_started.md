@@ -50,11 +50,13 @@ Install with `pip install "ffkit[cli] @ git+https://github.com/rwrotson/ffkit.gi
 The `audio` group includes `probe`, `loudness`, `trim-bounds`, `normalization-gain`, `render`,
 `extract-cover`, `waveform`, and `tempo`. `render` accepts `--cover PATH`, `--no-cover`, and repeated `--tag KEY=VALUE`.
 Use `--output-format json` before `audio` for machine-readable output. Output files are protected
-against replacement unless `--force` is passed.
+against replacement unless `--force` is passed. Publishing without replacement requires hard-link
+support in the destination directory.
 Library `extract_cover()` replaces its destination only after successful extraction and keeps the
 existing file when the source has no embedded image.
 Filesystem errors are reported in the selected text or JSON output format.
-In JSON mode, command errors are a single JSON object on stderr; library logs do not appear there.
+Once the CLI recognizes JSON mode, it reports command and argument errors as a single JSON object
+on stderr. Library logs are suppressed on stderr in this mode.
 
 ```bash
 ffkit audio probe song.flac
@@ -83,7 +85,8 @@ render("song.flac", "song-quiet.mp3", effects=effects.replace(gain_db=-3), runti
 - The source is always the original file. To change processing, build new `Effects` (or call
   `effects.replace(...)`) and render or stream from the original again; trim bounds refer to the
   original file, and `stream(start=...)` seeks from `trim_start`.
-- `render()` and `stream()` encode with `encoding=`, by default `Mp3Encoding()` at 320 kbit/s.
+- `render()` and `stream()` encode with `encoding=`. The default `Mp3Encoding()` requests
+  320 kbit/s CBR. The actual sample rate and bit rate depend on the combinations the encoder supports.
   `render()` replaces the destination only on success; its `cover` option is `True` (keep the source
   cover), `False`, or an image path. A source cover is an attached picture; other video streams are
   dropped.

@@ -30,7 +30,7 @@ def _as_float(value: object) -> float | None:
 class Effects(BaseModel):
     """Audio processing options applied to the original source."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, allow_inf_nan=False)
 
     gain_db: float = 0
     normalize_lufs: float | None = Field(default=None, ge=LOUDNORM_MIN_LUFS, le=LOUDNORM_MAX_LUFS)

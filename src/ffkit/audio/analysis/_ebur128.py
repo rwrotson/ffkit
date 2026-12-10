@@ -70,11 +70,24 @@ class Report:
         return None if lufs is None or lufs <= ABSOLUTE_GATE_LUFS else lufs
 
     def true_peak_db(self) -> float | None:
-        """Return the true peak from frame metadata, or the summary when it is too quiet."""
+        """Return a finite true peak, or None when there is no finite measurement."""
+        peak = self.decoded_peak_db()
+        return None if peak == -math.inf else peak
+
+    def decoded_peak_db(self) -> float | None:
+        """Return the true peak, including negative infinity for measured digital silence."""
+        if self.summary_peak == b"-inf":
+            return -math.inf
+
+        summary = finite(self.summary_peak)
         linear = finite(self.linear_peak)
         if linear is not None and linear >= MIN_LINEAR_PEAK:
-            return 20 * math.log10(linear)
-        return finite(self.summary_peak)
+            frame_peak = 20 * math.log10(linear)
+
+            # The summary includes the final partial frame and has 0.1 dB precision.
+            if summary is None or summary <= round(frame_peak, 1):
+                return frame_peak
+        return summary
 
 
 def finite(value: bytes | None) -> float | None:

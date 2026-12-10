@@ -6,7 +6,7 @@ from ffkit.audio.defaults import DEFAULT_MP3_BITRATE_KBPS
 
 
 class Mp3Encoding(BaseModel):
-    """MP3 output through LAME at a constant bit rate, or variable when ``vbr_quality`` is set."""
+    """MP3 output through LAME with a requested constant bit rate or variable quality."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -15,7 +15,7 @@ class Mp3Encoding(BaseModel):
         default=DEFAULT_MP3_BITRATE_KBPS,
         ge=32,
         le=320,
-        description="Constant bit rate",
+        description="Requested constant bit rate in kbit/s, subject to encoder limits",
     )
     vbr_quality: int | None = Field(
         default=None,

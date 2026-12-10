@@ -1,13 +1,14 @@
 import importlib
 import logging
+import math
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
 
 from ffkit import CancelledError, FFmpegProcessError, InvalidInputError
-from ffkit.audio import Effects, probe, render, stream
+from ffkit.audio import Effects, measure_loudness, probe, render, stream
 from ffkit.audio._filters import audio_filters
 
 stream_module = importlib.import_module("ffkit.audio.processing.stream")
@@ -68,6 +69,33 @@ def test_stream_stops_at_trim_end(make_tone: Callable[..., None], tmp_path: Path
     assert b"".join(stream(source, effects=effects, start=0.8)) == b""
 
 
+def test_stream_past_end_omits_header(make_tone: Callable[..., None], tmp_path: Path) -> None:
+    source = tmp_path / "source.wav"
+    make_tone(source, duration=1)
+
+    assert list(stream(source, start=10)) == []
+    assert list(stream(source, effects=Effects(trim_start=1e308), start=1e308)) == []
+
+
+@pytest.mark.parametrize("tag", [b"", b"ID3\x04\x00\x00\x00\x00\x00\x04text"])
+def test_stream_keeps_chunks_after_fragmented_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tag: bytes,
+) -> None:
+    source = tmp_path / "source.wav"
+    source.touch()
+    data = tag + b"\xff\xfbrest of the frame"
+    chunks = [data[:4], data[4:10], data[10:14], data[14:], b"more audio"]
+
+    def split(*args: object, **kwargs: object) -> Generator[bytes]:
+        yield from chunks
+
+    monkeypatch.setattr(stream_module, "iter_output", split)
+
+    assert b"".join(stream(source)) == data + b"more audio"
+
+
 def test_stream_resolves_silence_trim(
     make_tone: Callable[..., None],
     tmp_path: Path,
@@ -101,9 +129,10 @@ def test_stream_reports_failed_encoder_and_closes_early(
     chunks.close()
 
 
-def test_stream_rejects_negative_start_on_call(tmp_path: Path) -> None:
+@pytest.mark.parametrize("start", [-1, -math.inf, math.inf, math.nan])
+def test_stream_rejects_invalid_start_on_call(tmp_path: Path, start: float) -> None:
     with pytest.raises(InvalidInputError, match="must not be negative"):
-        stream(tmp_path / "source.wav", start=-1)
+        stream(tmp_path / "source.wav", start=start)
 
 
 def test_stream_seek_keeps_pause_with_trim_silence(tmp_path: Path) -> None:
@@ -186,6 +215,7 @@ def test_stream_keeps_source_sample_rate_after_normalization(
     target.write_bytes(b"".join(stream(source, effects=Effects(normalize_lufs=-14))))
 
     assert probe(target).sample_rate == 44100
+    assert measure_loudness(target).lufs == pytest.approx(-14, abs=0.5)
 
 
 @pytest.mark.parametrize("effects", [Effects(), Effects(trim_silence=True)])

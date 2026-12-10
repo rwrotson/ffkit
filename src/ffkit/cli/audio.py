@@ -26,7 +26,7 @@ from ffkit.audio import (
     render,
     waveform,
 )
-from ffkit.cli._shared import cli_state, emit, input_file, output_file, parse_tags
+from ffkit.cli._shared import OutputFormat, cli_state, emit, input_file, output_file, parse_tags
 
 
 class ThresholdReference(StrEnum):
@@ -213,6 +213,7 @@ def render_command(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to a u
         tags=tags,
         cover=cover_choice,
         encoding=encoding,
+        overwrite=force,
         runtime=cli_state(ctx).runtime,
     )
     emit(ctx, {"path": str(destination)}, [str(destination)])
@@ -251,7 +252,7 @@ def extract_cover_command(
     """Extract an embedded cover as JPEG."""
     source = input_file(source)
     destination = output_file(destination, force)
-    if extract_cover(source, destination, runtime=cli_state(ctx).runtime) is None:
+    if extract_cover(source, destination, overwrite=force, runtime=cli_state(ctx).runtime) is None:
         raise FFKitError("No embedded cover found")
     emit(ctx, {"path": str(destination)}, [str(destination)])
 
@@ -266,10 +267,15 @@ def waveform_command(
     ] = DEFAULT_WAVEFORM_BINS,
 ) -> None:
     """Report loudness, momentary loudness, and per-channel true peaks per time bin."""
-    result = waveform(input_file(source), bins=bins, runtime=cli_state(ctx).runtime)
+    state = cli_state(ctx)
+    result = waveform(input_file(source), bins=bins, runtime=state.runtime)
+    if state.output_format == OutputFormat.json:
+        emit(ctx, result.model_dump(exclude={"loudness": {"fingerprint"}}), [])
+        return
+
     emit(
         ctx,
-        result.model_dump(exclude={"loudness": {"fingerprint"}}),
+        {},
         [
             f"Loudness: {_optional(result.loudness.lufs, 'LUFS', 'below gate')}",
             f"True peak: {_optional(result.loudness.true_peak_db, 'dBTP')}",

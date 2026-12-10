@@ -21,7 +21,6 @@ from ffkit import (
 from ffkit._ffmpeg.process import ERROR_TAIL_LIMIT, iter_output
 from ffkit.audio import (
     Effects,
-    Loudness,
     Mp3Encoding,
     measure_loudness,
     probe,
@@ -29,6 +28,7 @@ from ffkit.audio import (
     stream,
 )
 from ffkit.audio._filters import audio_filters
+from ffkit.audio.library import safe_name
 
 render_module = importlib.import_module("ffkit.audio.processing.render")
 
@@ -73,9 +73,9 @@ def test_render_protects_source_and_existing_output(
 def test_render_mp3_with_trim_tags_and_gain(make_tone: Callable[..., None], tmp_path: Path) -> None:
     source = tmp_path / "source.wav"
     make_tone(source, duration=1)
+    target = tmp_path / "nested" / safe_name(source, {"title": "a" * 255}, index=0, width=2)
     effects = Effects(trim_start=0.2, trim_end=0.8, gain_db=3)
 
-    target = tmp_path / "nested" / "out.mp3"
     render(source, target, effects=effects, tags={"title": "New", "artist": "Me"})
 
     output = probe(target)
@@ -84,6 +84,38 @@ def test_render_mp3_with_trim_tags_and_gain(make_tone: Callable[..., None], tmp_
     assert output.tags["title"] == "New"
     assert output.tags["artist"] == "Me"
     assert not list(target.parent.glob("*.tmp.mp3"))
+
+
+def test_render_rejects_empty_trim(make_tone: Callable[..., None], tmp_path: Path) -> None:
+    source = tmp_path / "source.wav"
+    make_tone(source, duration=1)
+    target = tmp_path / "out.mp3"
+    target.write_bytes(b"existing")
+
+    with pytest.raises(FFmpegProcessError):
+        render(source, target, effects=Effects(trim_start=10))
+    assert target.read_bytes() == b"existing"
+    assert not list(tmp_path.glob("*.tmp.mp3"))
+
+
+def test_render_without_overwrite_preserves_late_destination(
+    make_tone: Callable[..., None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.wav"
+    make_tone(source, duration=1)
+    target = tmp_path / "out.mp3"
+
+    def create_destination(command: Sequence[str], **kwargs: Any) -> Iterator[bytes]:  # noqa: ANN401
+        yield from iter_output(command, **kwargs)
+        target.write_bytes(b"other writer")
+
+    monkeypatch.setattr(render_module, "iter_output", create_destination)
+    with pytest.raises(InvalidInputError, match="Output already exists"):
+        render(source, target, cover=False, overwrite=False)
+    assert target.read_bytes() == b"other writer"
+    assert not list(tmp_path.glob("*.tmp.mp3"))
 
 
 def test_render_relative_colon_path_and_tags(
@@ -226,8 +258,8 @@ def test_render_retries_from_source(
     source = tmp_path / "source.wav"
     make_tone(source, duration=1)
     target = tmp_path / "out.mp3"
-    measured = iter([Loudness(lufs=None, true_peak_db=0.0), Loudness(lufs=None, true_peak_db=-2.0)])
-    monkeypatch.setattr(render_module, "measure_loudness", lambda path, **kwargs: next(measured))
+    measured = iter([0.0, -2.0])
+    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: next(measured))
     commands: list[Sequence[str]] = []
 
     def record(command: Sequence[str], **kwargs: Any) -> Iterator[bytes]:  # noqa: ANN401
@@ -242,11 +274,7 @@ def test_render_retries_from_source(
     assert target.exists()
 
     target.write_bytes(b"existing")
-    monkeypatch.setattr(
-        render_module,
-        "measure_loudness",
-        lambda path, **kwargs: Loudness(lufs=None, true_peak_db=0.0),
-    )
+    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: 0.0)
     with pytest.raises(PeakCeilingError, match="exceeds"):
         render(source, target, effects=LIMITED)
     assert target.read_bytes() == b"existing"
@@ -334,6 +362,28 @@ def test_render_cover_choices(make_tone: Callable[..., None], tmp_path: Path) ->
     with pytest.raises(SourceNotFoundError):
         render(source, tmp_path / "missing-cover.mp3", cover=tmp_path / "missing.jpg")
 
+    original = cover.read_bytes()
+    alias = tmp_path / "alias.jpg"
+    alias.hardlink_to(cover)
+    for destination in (cover, alias):
+        with pytest.raises(InvalidInputError, match="Output path must differ from the cover"):
+            render(source, destination, cover=cover)
+    assert cover.read_bytes() == original
+
+
+def test_render_limiter_accepts_digital_silence(
+    make_tone: Callable[..., None],
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "silent.wav"
+    make_tone(source, duration=1, gain=-150)
+    target = tmp_path / "out.mp3"
+
+    render(source, target, effects=LIMITED)
+
+    assert probe(target).duration > 0
+    assert measure_loudness(target).true_peak_db is None
+
 
 def test_render_cancellation_preserves_output(
     make_tone: Callable[..., None],
@@ -359,20 +409,12 @@ def test_render_rejects_unmeasurable_or_unreachable_peak(
     target = tmp_path / "out.mp3"
     target.write_bytes(b"existing")
 
-    monkeypatch.setattr(
-        render_module,
-        "measure_loudness",
-        lambda path, **kwargs: Loudness(lufs=None, true_peak_db=None),
-    )
+    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: None)
     with pytest.raises(FFmpegError, match="Could not measure encoded true peak"):
         render(source, target, effects=LIMITED)
     assert target.read_bytes() == b"existing"
 
-    monkeypatch.setattr(
-        render_module,
-        "measure_loudness",
-        lambda path, **kwargs: Loudness(lufs=None, true_peak_db=30.0),
-    )
+    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: 30.0)
     with pytest.raises(PeakCeilingError, match="ceiling could not be reached"):
         render(source, target, effects=LIMITED)
     assert target.read_bytes() == b"existing"
@@ -392,7 +434,7 @@ def test_render_cancellation_after_encoding(
     monkeypatch.setattr(render_module, "iter_output", lambda *args, **kwargs: iter(()))
 
     with pytest.raises(CancelledError, match="Operation cancelled"):
-        render(source, target, effects=LIMITED, cancelled=lambda: True)
+        render(source, target, effects=LIMITED, cover=False, cancelled=lambda: True)
     assert target.read_bytes() == b"existing"
 
 
@@ -410,7 +452,7 @@ def test_render_cancellation_before_replace_without_limiter(
     monkeypatch.setattr(render_module, "iter_output", lambda *args, **kwargs: iter(()))
 
     with pytest.raises(CancelledError, match="Operation cancelled"):
-        render(source, target, cancelled=lambda: True)
+        render(source, target, cover=False, cancelled=lambda: True)
     assert target.read_bytes() == b"existing"
 
 
@@ -451,6 +493,7 @@ def test_render_keeps_source_sample_rate_after_normalization(
     render(source, target, effects=Effects(normalize_lufs=-14))
 
     assert probe(target).sample_rate == 44100
+    assert measure_loudness(target).lufs == pytest.approx(-14, abs=0.5)
 
 
 @pytest.mark.parametrize(

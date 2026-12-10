@@ -93,6 +93,7 @@ def _audible_span(
     threshold_db: float,
     reference: SilenceReference,
     block_seconds: float,
+    decoded: float,
 ) -> tuple[float, float] | None:
     """Return the start of the first and the end of the last window above the threshold."""
     peak = float(levels.max()) if len(levels) else 0.0
@@ -103,10 +104,9 @@ def _audible_span(
     audible = np.flatnonzero(levels > base * 10 ** (threshold_db / 10))
     if not len(audible):
         return None
-    window_blocks = WINDOW_BLOCKS if len(levels) > 1 else 1
     return (
         float(audible[0]) * block_seconds,
-        float(audible[-1] + window_blocks) * block_seconds,
+        min(decoded, float(audible[-1] + WINDOW_BLOCKS) * block_seconds),
     )
 
 
@@ -178,16 +178,17 @@ def _silence_edges(  # noqa: PLR0913 - Scan options plus the keyword-only FFmpeg
 ) -> tuple[float, float | None]:
     """Return trim positions relative to ``start``; raise when the range has no audible audio."""
     meter, levels = _scan(source, info, start=start, end=end, cancelled=cancelled, runtime=runtime)
+    decoded = meter.frames / info.sample_rate
     span = _audible_span(
         levels,
         threshold_db=threshold_db,
         reference=reference,
         block_seconds=meter.block_seconds,
+        decoded=decoded,
     )
     if span is None:
         raise SilentAudioError("Track contains no audible audio")
 
-    decoded = meter.frames / info.sample_rate
     return _edges(span, decoded, min_duration=min_duration, padding=padding)
 
 
@@ -218,7 +219,7 @@ def detect_trim_bounds(  # noqa: PLR0913 - Scan options plus the keyword-only FF
         raise InvalidInputError(f"Padding must be between 0 and {MAX_SILENCE_PADDING} s")
 
     source = existing_file(source)
-    info = info or probe(source, runtime=runtime)
+    info = info or probe(source, cancelled=cancelled, runtime=runtime)
     start, end = _silence_edges(
         source,
         info,
@@ -246,7 +247,7 @@ def resolve_silence_trim(
     if not effects.trim_silence:
         return effects
 
-    info = info or probe(source, runtime=runtime)
+    info = info or probe(source, cancelled=cancelled, runtime=runtime)
     start, end = _silence_edges(
         source,
         info,

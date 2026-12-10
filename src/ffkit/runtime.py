@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class FFmpegRuntime(BaseModel):
     """FFmpeg executables and process time limits used by audio helpers."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, allow_inf_nan=False)
 
     ffmpeg_path: str = Field(
         default="ffmpeg",

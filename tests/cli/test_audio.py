@@ -1,4 +1,6 @@
 import json
+import wave
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,8 @@ from ffkit.audio import (
     TempoSegment,
     TrimBounds,
     Waveform,
+    extract_cover,
+    render,
 )
 from ffkit.cli.app import app
 
@@ -152,6 +156,7 @@ def test_render_force_and_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 
     def fake_render(source: Path, path: Path, effects: Effects, **kwargs: object) -> None:
         assert effects.gain_db == 3
+        assert kwargs["overwrite"] is True
         path.write_bytes(b"rendered")
 
     monkeypatch.setattr(cli_audio, "render", fake_render)
@@ -177,7 +182,8 @@ def test_cover_force_is_atomic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     source.touch()
     destination.write_bytes(b"original")
 
-    def fake_cover(source: Path, path: Path, *, runtime: FFmpegRuntime) -> Path:
+    def fake_cover(source: Path, path: Path, *, overwrite: bool, runtime: FFmpegRuntime) -> Path:
+        assert overwrite
         path.write_bytes(b"cover")
         return path
 
@@ -189,13 +195,65 @@ def test_cover_force_is_atomic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     assert result.exit_code == 0
     assert destination.read_bytes() == b"cover"
 
-    monkeypatch.setattr(cli_audio, "extract_cover", lambda source, path, *, runtime: None)
+    monkeypatch.setattr(cli_audio, "extract_cover", lambda source, path, **kwargs: None)
     failed = runner.invoke(
         app,
         ["audio", "extract-cover", str(source), str(destination), "--force"],
     )
     assert failed.exit_code == 1
     assert destination.read_bytes() == b"cover"
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [("render", "out.mp3"), ("extract-cover", "cover.jpg")],
+)
+def test_no_force_preserves_a_file_created_after_the_path_check(
+    command: str,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.wav"
+    destination = tmp_path / name
+    with wave.open(str(source), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(16000)
+        file.writeframes(b"\0" * 32000)
+
+    monkeypatch.setattr(
+        "ffkit.audio.processing.extract.embedded_cover",
+        lambda source, **kwargs: b"cover",
+    )
+    operation: Callable[..., object] = render if command == "render" else extract_cover
+
+    def create_destination_then_process(source: Path, path: Path, **options: object) -> object:
+        assert options["overwrite"] is False
+        path.write_bytes(b"new file")
+        return operation(source, path, **options)
+
+    monkeypatch.setattr(cli_audio, command.replace("-", "_"), create_destination_then_process)
+    result = runner.invoke(app, ["audio", command, str(source), str(destination)])
+
+    assert result.exit_code == 2
+    assert "Output already exists" in result.stderr
+    assert destination.read_bytes() == b"new file"
+
+
+def test_no_force_rejects_dangling_destination_symlink(tmp_path: Path) -> None:
+    source = tmp_path / "source.wav"
+    source.touch()
+    destination = tmp_path / "out.mp3"
+    target = tmp_path / "missing.mp3"
+    destination.symlink_to(target)
+
+    result = runner.invoke(app, ["audio", "render", str(source), str(destination)])
+
+    assert result.exit_code == 2
+    assert "Output already exists" in result.stderr
+    assert destination.is_symlink()
+    assert not target.exists()
 
 
 def test_cover_source_matches_destination(tmp_path: Path) -> None:
@@ -334,10 +392,20 @@ def test_waveform_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
         calls.append(bins)
         return result
 
+    def unexpected_format(*args: object, **kwargs: object) -> None:
+        pytest.fail("Built the unrequested waveform format")
+
     monkeypatch.setattr(cli_audio, "waveform", measure)
 
-    data = runner.invoke(app, ["-f", "json", "audio", "waveform", str(source), "--bins", "2"])
-    text = runner.invoke(app, ["audio", "waveform", str(source)])
+    with monkeypatch.context() as patch:
+        patch.setattr(Waveform, "peak_levels", unexpected_format)
+        patch.setattr(Waveform, "loudness_levels", unexpected_format)
+        data = runner.invoke(app, ["-f", "json", "audio", "waveform", str(source), "--bins", "2"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Waveform, "model_dump", unexpected_format)
+        text = runner.invoke(app, ["audio", "waveform", str(source)])
+
     invalid = runner.invoke(app, ["audio", "waveform", str(source), "--bins", "0"])
 
     assert calls == [2, 400]

@@ -137,6 +137,21 @@ def test_cancellation_stops_process() -> None:
         run(_python("import time; time.sleep(10)"), timeout=30, cancelled=lambda: True)
 
 
+def test_cancellation_stops_process_after_eof(monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting_after_eof = False
+    process_wait = subprocess.Popen.wait
+
+    def wait(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        nonlocal waiting_after_eof
+        waiting_after_eof = True
+        return process_wait(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait)
+    code = "import os, time; os.close(1); time.sleep(10)"
+    with pytest.raises(CancelledError):
+        run(_python(code), timeout=1, cancelled=lambda: waiting_after_eof)
+
+
 def test_closing_generator_stops_process() -> None:
     chunks = iter_output(_python("import time; print(flush=True); time.sleep(10)"))
     assert next(chunks) == b"\n"

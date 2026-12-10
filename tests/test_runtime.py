@@ -1,3 +1,4 @@
+import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -5,8 +6,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ffkit import FFmpegNotFoundError, FFmpegRuntime, FFmpegTimeoutError
+from ffkit import CancelledError, FFmpegNotFoundError, FFmpegRuntime, FFmpegTimeoutError
 from ffkit.audio import (
+    Effects,
     detect_trim_bounds,
     estimate_tempo,
     extract_cover,
@@ -45,7 +47,9 @@ def source(tmp_path: Path) -> Path:
         {"ffmpeg_path": ""},
         {"ffprobe_path": ""},
         {"process_timeout": 0},
+        {"process_timeout": float("inf")},
         {"stream_idle_timeout": -1},
+        {"stream_idle_timeout": float("inf")},
     ],
 )
 def test_runtime_rejects_invalid_values(value: dict[str, object]) -> None:
@@ -116,3 +120,23 @@ def test_stream_uses_idle_timeout(source: Path, tmp_path: Path) -> None:
     runtime = FFmpegRuntime(ffmpeg_path=str(silent_encoder), stream_idle_timeout=0.1)
     with pytest.raises(FFmpegTimeoutError, match="no output"):
         b"".join(stream(source, runtime=runtime))
+
+
+def test_stream_can_cancel_during_ffprobe(source: Path, tmp_path: Path) -> None:
+    marker = tmp_path / "ffprobe-started"
+    ffprobe = tmp_path / "slow-ffprobe"
+    ffprobe.write_text(f"#!/bin/sh\n: > {shlex.quote(str(marker))}\nexec sleep 10\n")
+    ffprobe.chmod(0o755)
+    runtime = FFmpegRuntime(ffprobe_path=str(ffprobe), process_timeout=3)
+
+    with pytest.raises(CancelledError):
+        next(
+            stream(
+                source,
+                effects=Effects(normalize_lufs=-18),
+                cancelled=marker.exists,
+                runtime=runtime,
+            ),
+        )
+
+    assert marker.exists()

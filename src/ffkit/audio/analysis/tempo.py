@@ -103,7 +103,7 @@ def _onset_strength(
     previous: FloatArray | None = None
     flux: list[FloatArray] = []
 
-    with audio_stream_required(source, runtime=runtime):
+    with audio_stream_required(source, cancelled=cancelled, runtime=runtime):
         for chunk in iter_output(command, timeout=runtime.process_timeout, cancelled=cancelled):
             data = pending + chunk
             usable = len(data) // 4 * 4

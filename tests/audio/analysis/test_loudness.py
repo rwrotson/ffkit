@@ -1,4 +1,5 @@
 import importlib
+import math
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -6,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ffkit import CancelledError, SilentAudioError, SourceChangedError
+from ffkit import CancelledError, InvalidInputError, SilentAudioError, SourceChangedError
 from ffkit.audio import (
     AudioInfo,
     Effects,
@@ -60,6 +61,34 @@ def test_loudness_rejects_nonfinite_values() -> None:
 
 
 @pytest.mark.parametrize(
+    ("target", "ceiling"),
+    [
+        (math.nan, -1.0),
+        (math.inf, -1.0),
+        (-14.0, -math.inf),
+        (-14.0, math.nan),
+    ],
+)
+def test_gain_functions_require_finite_limits(
+    tmp_path: Path,
+    target: float,
+    ceiling: float,
+) -> None:
+    with pytest.raises(InvalidInputError, match="must be finite"):
+        gain_for_target(
+            Loudness(lufs=-14, true_peak_db=-1),
+            target_lufs=target,
+            peak_ceiling_db=ceiling,
+        )
+    with pytest.raises(InvalidInputError, match="must be finite"):
+        measure_normalization_gain(
+            tmp_path / "source.wav",
+            target_lufs=target,
+            peak_ceiling_db=ceiling,
+        )
+
+
+@pytest.mark.parametrize(
     ("report", "lufs", "peak"),
     [
         (b"no ebur128 report", None, None),
@@ -92,6 +121,46 @@ def test_measure_loudness_parses_ebur128_report(
 
     assert loudness.lufs == lufs
     assert loudness.true_peak_db == (None if peak is None else pytest.approx(peak, abs=0.01))
+
+
+@pytest.mark.parametrize(("first", "tail"), [(0.3, 0.9155), (0.9155, 0.3)])
+def test_measure_loudness_includes_partial_final_block(
+    tmp_path: Path,
+    first: float,
+    tail: float,
+) -> None:
+    source = tmp_path / "tail.wav"
+    signal = f"aevalsrc=if(lt(t\\,1)\\,{first}\\,{tail})*sin(2*PI*997*t):s=48000:d=1.05"
+    subprocess.run(  # noqa: S603 - Fixed FFmpeg fixture command.
+        [  # noqa: S607 - FFmpeg is resolved from PATH.
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            signal,
+            "-y",
+            str(source),
+        ],
+        check=True,
+    )
+
+    assert measure_loudness(source).true_peak_db == pytest.approx(-0.77, abs=0.1)
+
+
+@pytest.mark.parametrize(("report", "peak"), [(b"Peak: -inf dBFS", -math.inf), (b"", None)])
+def test_measure_true_peak_distinguishes_silence_from_missing_report(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    report: bytes,
+    peak: float | None,
+) -> None:
+    source = tmp_path / "song.wav"
+    source.touch()
+    monkeypatch.setattr(loudness_module, "iter_output", lambda *args, **kwargs: iter([report]))
+
+    assert loudness_module.measure_true_peak(source) == peak
 
 
 def test_measure_loudness_matches_bs1770_reference(tmp_path: Path) -> None:
@@ -233,6 +302,8 @@ def test_loudness_functions_respect_cancellation(
         measure_loudness(source, cancelled=lambda: True)
     with pytest.raises(CancelledError):
         measure_normalization_gain(source, cancelled=lambda: True)
+    with pytest.raises(CancelledError):
+        measure_normalization_gain(source, known=measure_loudness(source), cancelled=lambda: True)
 
 
 def test_loudness_functions_accept_string_paths(

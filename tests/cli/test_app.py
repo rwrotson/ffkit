@@ -35,6 +35,24 @@ def test_no_command_shows_help() -> None:
     assert "Usage" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ([], "Missing command"),
+        (["unknown"], "No such command"),
+        (["audio", "unknown"], "No such command"),
+        (["audio", "waveform", "source.wav", "--bins", "0"], "--bins"),
+        (["audio", "render", "source.wav", "out.mp3", "--tag", "bad"], "KEY=VALUE"),
+    ],
+)
+def test_json_usage_errors(args: list[str], message: str) -> None:
+    result = runner.invoke(app, ["-f", "json", *args])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert message in json.loads(result.stderr)["error"]["message"]
+
+
 def test_missing_input_reports_json_error() -> None:
     result = runner.invoke(app, ["--output-format", "json", "audio", "probe", "missing.mp3"])
     assert result.exit_code == 2

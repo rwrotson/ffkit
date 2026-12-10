@@ -82,7 +82,7 @@ ffkit -f json audio tempo song.flac
 `--tag KEY=VALUE` sets a tag and may be repeated. `--silence-min-duration` sets the shortest edge
 silence that `--trim-silence` removes. `normalization-gain` prints the fixed gain that
 reaches the target loudness without exceeding the true-peak ceiling. `render` encodes MP3 at
-`--bitrate-kbps` (320 by default) or LAME `--vbr-quality`. `waveform` prints loudness, true peak, and 400 (`--bins`)
+`--bitrate-kbps` (requests 320 by default) or LAME `--vbr-quality`. `waveform` prints loudness, true peak, and 400 (`--bins`)
 peak and momentary loudness levels scaled to 0..1, and `tempo` prints rough tempo segments. JSON output uses the field names of the
 library result models, such as `lufs` and `true_peak_db`. Exit code 2 marks invalid input, including a
 missing input file, and 1 a processing failure.
@@ -141,17 +141,20 @@ covers, and analysis results, in its own models.
   trimmed range, so long tracks are not buffered in memory.
 - `stream(start=...)` resolves silence bounds first and then seeks from the audible start;
   `trim_silence` scans the range before the first chunk, so a player that seeks often can pass
-  bounds from `detect_trim_bounds()` as `trim_start` and `trim_end` instead.
-- `render()` and `stream()` encode with `encoding=`, which defaults to `Mp3Encoding()` (LAME,
-  320 kbit/s CBR; set `vbr_quality` for VBR). `normalize_lufs` applies FFmpeg `loudnorm` (-70 to
-  -5 LUFS) and keeps the source sample rate.
+  bounds from `detect_trim_bounds()` as `trim_start` and `trim_end` instead. Seeking past the
+  selected audio produces an empty stream.
+- `render()` and `stream()` encode with `encoding=`, which defaults to `Mp3Encoding()` and requests
+  320 kbit/s CBR. Set `vbr_quality` for VBR. `normalize_lufs` applies FFmpeg `loudnorm` (-70 to
+  -5 LUFS) with the same dual-mono convention as `measure_loudness()`. The encoder keeps the source
+  sample rate when supported. The actual MP3 sample rate and bit rate are subject to codec limits.
 - `render()` writes to a temporary file and replaces the destination only on success. It copies
   source metadata and writes `tags` over it; `cover` keeps the source cover (`True`, the default),
   writes none (`False`), or embeds an image file. Tags of the first audio stream, where Ogg and Opus
   keep them, override container tags. A `limiter_ceiling_db` effect is verified on the
   encoded file and retried with a lower ceiling when the true peak exceeds it.
 - `extract_cover()` likewise replaces the destination only after extracting an image; without an
-  embedded image it returns `None`. `embedded_cover()` returns the image as JPEG bytes.
+  embedded image it returns `None`. `embedded_cover()` returns the image as JPEG bytes. Pass
+  `overwrite=False` to `render()` or `extract_cover()` to fail if the destination exists at publication.
 - A cover is a stream with the `attached_pic` disposition, as reported by `probe().has_cover`.
   Other video streams, such as the picture of a music video, are neither kept by `render()` nor
   returned by `embedded_cover()`.
@@ -159,7 +162,8 @@ covers, and analysis results, in its own models.
 #### Analysis
 
 - `probe()` returns duration, sample rate, channels, codec, bit rate, whether a cover is embedded,
-  and tags; tags of the first audio stream override container tags.
+  and tags. Duration comes from the first audio stream when available, with container duration as
+  a fallback. Tags of the first audio stream override container tags.
 - `measure_loudness()` returns a `Loudness`: ITU-R BS.1770 integrated loudness and true peak from
   FFmpeg `ebur128`, with mono measured as dual-mono. For an unfiltered measurement it also records
   the file's `(st_size, st_mtime_ns, st_ctime_ns)` fingerprint, and

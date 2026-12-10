@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pydantic import BaseModel, ConfigDict, Field
 
 from ffkit._ffmpeg.args import StrPath, existing_file, media_path
-from ffkit._ffmpeg.process import run
+from ffkit._ffmpeg.process import Cancelled, run
 from ffkit.errors import FFmpegProcessError, NoAudioError
 from ffkit.runtime import FFmpegRuntime
 
@@ -16,7 +16,7 @@ class AudioInfo(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    duration: float = Field(gt=0)
+    duration: float = Field(gt=0, allow_inf_nan=False)
     sample_rate: int = Field(gt=0)
     channels: int = Field(gt=0)
     codec: str
@@ -33,8 +33,21 @@ def _int(value: object) -> int | None:
     return number if number > 0 else None
 
 
-def probe(source: StrPath, *, runtime: FFmpegRuntime = FFmpegRuntime()) -> AudioInfo:
-    """Read the first audio stream; its tags override container tags."""
+def _duration(value: object) -> float | None:
+    try:
+        duration = float(str(value))
+    except ValueError:
+        return None
+    return duration if math.isfinite(duration) and duration > 0 else None
+
+
+def probe(
+    source: StrPath,
+    *,
+    cancelled: Cancelled | None = None,
+    runtime: FFmpegRuntime = FFmpegRuntime(),
+) -> AudioInfo:
+    """Read the first audio stream; use the container duration when its duration is unavailable."""
     command = [
         runtime.ffprobe_path,
         "-v",
@@ -45,7 +58,7 @@ def probe(source: StrPath, *, runtime: FFmpegRuntime = FFmpegRuntime()) -> Audio
         "json",
         media_path(existing_file(source)),
     ]
-    report = json.loads(run(command, timeout=runtime.process_timeout))
+    report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
     streams = report.get("streams", [])
     audio_stream = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
     sample_rate = _int(audio_stream.get("sample_rate")) if audio_stream else None
@@ -53,9 +66,9 @@ def probe(source: StrPath, *, runtime: FFmpegRuntime = FFmpegRuntime()) -> Audio
     if audio_stream is None or sample_rate is None or channels is None:
         raise NoAudioError("File has no decodable audio stream")
 
-    info = report["format"]
-    duration = float(info.get("duration", 0))
-    if not math.isfinite(duration) or duration <= 0:
+    info = report.get("format", {})
+    duration = _duration(audio_stream.get("duration")) or _duration(info.get("duration"))
+    if duration is None:
         raise NoAudioError("File has no measurable audio duration")
 
     format_tags = {str(key).lower(): str(value) for key, value in info.get("tags", {}).items()}
@@ -73,8 +86,11 @@ def probe(source: StrPath, *, runtime: FFmpegRuntime = FFmpegRuntime()) -> Audio
     )
 
 
-def _has_audio_stream(source: StrPath, runtime: FFmpegRuntime) -> bool | None:
-    """Return whether FFprobe finds an audio stream, or None when it cannot read the source."""
+def _has_audio_stream(
+    source: StrPath,
+    cancelled: Cancelled | None,
+    runtime: FFmpegRuntime,
+) -> bool | None:
     command = [
         runtime.ffprobe_path,
         "-v",
@@ -88,18 +104,23 @@ def _has_audio_stream(source: StrPath, runtime: FFmpegRuntime) -> bool | None:
         media_path(source),
     ]
     try:
-        report = json.loads(run(command, timeout=runtime.process_timeout))
+        report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
     except FFmpegProcessError:
         return None
     return bool(report.get("streams"))
 
 
 @contextmanager
-def audio_stream_required(source: StrPath, *, runtime: FFmpegRuntime) -> Iterator[None]:
+def audio_stream_required(
+    source: StrPath,
+    *,
+    cancelled: Cancelled | None = None,
+    runtime: FFmpegRuntime,
+) -> Iterator[None]:
     """Raise ``NoAudioError`` instead of an FFmpeg failure when the source has no audio stream."""
     try:
         yield
     except FFmpegProcessError as error:
-        if _has_audio_stream(source, runtime) is False:
+        if _has_audio_stream(source, cancelled, runtime) is False:
             raise NoAudioError("File has no decodable audio stream") from error
         raise

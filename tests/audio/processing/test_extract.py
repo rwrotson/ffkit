@@ -52,13 +52,32 @@ def test_extract_cover_write_failure_removes_partial_file(
 
     monkeypatch.setattr(
         "ffkit.audio.processing.extract.embedded_cover",
-        lambda source, runtime: b"image",
+        lambda source, **kwargs: b"image",
     )
-    monkeypatch.setattr("ffkit.audio.processing.extract.os.replace", fail_replace)
+    monkeypatch.setattr("ffkit._ffmpeg.args.os.replace", fail_replace)
 
     with pytest.raises(OSError, match="replace failed"):
         extract_cover(Path("source.mp3"), target)
     assert target.read_bytes() == b"previous cover"
+    assert not list(tmp_path.glob("*.tmp.jpg"))
+
+
+def test_extract_cover_without_overwrite_preserves_late_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.mp3"
+    source.touch()
+    target = tmp_path / "cover.jpg"
+
+    def create_destination(source: Path, **kwargs: object) -> bytes:
+        target.write_bytes(b"other writer")
+        return b"image"
+
+    monkeypatch.setattr("ffkit.audio.processing.extract.embedded_cover", create_destination)
+    with pytest.raises(InvalidInputError, match="Output already exists"):
+        extract_cover(source, target, overwrite=False)
+    assert target.read_bytes() == b"other writer"
     assert not list(tmp_path.glob("*.tmp.jpg"))
 
 
@@ -94,7 +113,7 @@ def test_extract_embedded_cover(make_tone: Callable[..., None], tmp_path: Path) 
     assert embedded.read_bytes() == original_mp3
 
     target = tmp_path / "embedded.jpg"
-    assert extract_cover(embedded, target) == target
+    assert extract_cover(embedded, target, overwrite=False) == target
     assert target.is_file()
 
     original = target.read_bytes()

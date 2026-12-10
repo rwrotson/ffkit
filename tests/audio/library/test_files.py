@@ -50,3 +50,21 @@ def test_audio_files_accept_root_inside_hidden_directory(tmp_path: Path) -> None
     song.write_bytes(b"x")
 
     assert audio_files([song.parent]) == [song]
+
+
+def test_audio_files_deduplicate_symlinks_and_skip_hidden_names(tmp_path: Path) -> None:
+    song = tmp_path / "song.mp3"
+    song.touch()
+    alias = tmp_path / "alias.mp3"
+    alias.symlink_to(song)
+    hidden = tmp_path / ".hidden.mp3"
+    hidden.symlink_to(song)
+    broken = tmp_path / "broken.mp3"
+    broken.symlink_to(tmp_path / "missing.mp3")
+    hidden_target = tmp_path / ".target.mp3"
+    hidden_target.touch()
+    visible_alias = tmp_path / "target.mp3"
+    visible_alias.symlink_to(hidden_target)
+
+    assert audio_files([tmp_path, song, alias, hidden, broken, visible_alias]) == [song]
+    assert audio_files([hidden, broken, visible_alias]) == []

@@ -33,14 +33,25 @@ def existing_file(path: StrPath) -> Path:
     return path
 
 
-def ensure_distinct(source: Path, destination: Path) -> None:
-    """Raise ``InvalidInputError`` when the destination is the existing source file."""
+def ensure_distinct(source: Path, destination: Path, *, input_name: str = "source") -> None:
+    """Raise ``InvalidInputError`` when the destination is an existing input file."""
     if source.resolve() == destination.resolve() or (
         destination.exists() and source.samefile(destination)
     ):
-        raise InvalidInputError("Output path must differ from the source")
+        raise InvalidInputError(f"Output path must differ from the {input_name}")
 
 
 def temporary_sibling(destination: Path, suffix: str) -> Path:
     """Return a unique hidden path next to the destination for an atomic replace."""
-    return destination.with_name(f".{destination.stem}.{uuid4().hex}.tmp{suffix}")
+    return destination.with_name(f".ffkit-{uuid4().hex}.tmp{suffix}")
+
+
+def publish_output(temporary: Path, destination: Path, *, overwrite: bool) -> None:
+    """Publish a complete file atomically, reserving the name when overwrite is disabled."""
+    if overwrite:
+        os.replace(temporary, destination)
+    else:
+        try:
+            os.link(temporary, destination)
+        except FileExistsError as error:
+            raise InvalidInputError(f"Output already exists: {destination}") from error

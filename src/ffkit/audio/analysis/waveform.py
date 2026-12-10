@@ -135,8 +135,8 @@ class _Peaks:
 
         channel = int(match.group(1)) - 1
         while len(self.frames) <= channel:
-            self.minimum.append(np.zeros(self.bins))
-            self.maximum.append(np.zeros(self.bins))
+            self.minimum.append(np.full(self.bins, math.inf))
+            self.maximum.append(np.full(self.bins, -math.inf))
             self.frames.append(0)
 
         value = finite(match.group(3)) or 0.0
@@ -151,8 +151,12 @@ class _Peaks:
     def channels(self) -> tuple[ChannelPeaks, ...]:
         return tuple(
             ChannelPeaks(
-                minimum=tuple(round(float(value), 5) for value in minimum),
-                maximum=tuple(round(float(value), 5) for value in maximum),
+                minimum=tuple(
+                    round(float(value), 5) if value != math.inf else 0.0 for value in minimum
+                ),
+                maximum=tuple(
+                    round(float(value), 5) if value != -math.inf else 0.0 for value in maximum
+                ),
             )
             for minimum, maximum in zip(self.minimum, self.maximum, strict=True)
         )
@@ -174,7 +178,7 @@ def waveform(
     if bins < 1:
         raise InvalidInputError("Waveform needs at least one bin")
     path = existing_file(source)
-    info = info or probe(path, runtime=runtime)
+    info = info or probe(path, cancelled=cancelled, runtime=runtime)
     fingerprint = source_fingerprint(path)
 
     rate = max(TRUE_PEAK_RATE, info.sample_rate)
