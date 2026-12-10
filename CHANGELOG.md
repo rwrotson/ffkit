@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.3.1 (2026-12-11)
+
+### Fix
+
+- **deps**: update filelock to address security advisories
+
 ## v0.3.0 (2026-12-11)
 
 ### BREAKING CHANGE
