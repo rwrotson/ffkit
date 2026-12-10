@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.3.0 (2026-12-11)
+
+### BREAKING CHANGE
+
+- Cover lookup errors now propagate instead of being treated as an absent picture. When an attached picture cannot be decoded, embedded_cover() raises FFmpegError.
+
+### Fix
+
+- **audio**: correct trimming, waveform timing, and processing edge cases
+- address audio processing and CLI review findings
+
 ## v0.2.0 (2026-11-14)
 
 First tagged release.
