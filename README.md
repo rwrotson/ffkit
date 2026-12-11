@@ -176,6 +176,7 @@ covers, and analysis results, in its own models.
 - `waveform()` returns a `Waveform` from one decode: the same `Loudness` as `measure_loudness()`,
   the power average of BS.1770 momentary loudness per bin, and per-channel `ChannelPeaks` minima and
   maxima of audio upsampled to 192 kHz like true-peak metering; `bins=` sets the bin count (400).
+  Both series follow the source timeline, including gaps in the audio stream.
   `peak_levels()` and `loudness_levels()` scale them to 0..1 for display. `estimate_tempo()` returns
   rough `TempoSegment`s from one decode.
 - `detect_trim_bounds()` and `waveform()` probe the source unless an earlier `AudioInfo` is passed as

@@ -22,6 +22,7 @@ EBUR128_FILTERS = (
 )
 
 _INTEGRATED = re.compile(rb"lavfi\.r128\.I=(\S+)")
+_FRAME_TIME = re.compile(rb"\bframe:\s*\d+\s+pts:\S+\s+pts_time:(\S+)")
 _MOMENTARY = re.compile(rb"lavfi\.r128\.M=(\S+)")
 _LINEAR_PEAK = re.compile(rb"lavfi\.r128\.true_peak=(\S+)")
 _SUMMARY_PEAK = re.compile(rb"^\s*Peak:\s+(\S+) dBFS")
@@ -54,19 +55,23 @@ def iter_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
 class Report:
     """Last ebur128 frame metadata and summary values printed by FFmpeg.
 
-    ``on_momentary`` receives each 100 ms momentary loudness value in order.
+    ``on_momentary`` receives the frame timestamp and its momentary loudness.
     """
 
-    on_momentary: Callable[[float | None], None] | None = None
+    on_momentary: Callable[[float, float | None], None] | None = None
+    frame_time: float | None = None
     integrated: bytes | None = None
     linear_peak: bytes | None = None
     summary_peak: bytes | None = None
 
     def read_line(self, line: bytes) -> None:
         """Record a value from one stderr line."""
-        if match := _MOMENTARY.search(line):
-            if self.on_momentary is not None:
-                self.on_momentary(finite(match.group(1)))
+        if self.on_momentary is not None and (match := _FRAME_TIME.search(line)):
+            self.frame_time = finite(match.group(1))
+        elif match := _MOMENTARY.search(line):
+            if self.on_momentary is not None and self.frame_time is not None:
+                self.on_momentary(self.frame_time, finite(match.group(1)))
+            self.frame_time = None
         elif match := _INTEGRATED.search(line):
             self.integrated = match.group(1)
         elif match := _LINEAR_PEAK.search(line):

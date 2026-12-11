@@ -77,35 +77,50 @@ class _Momentary:
         self.bin_duration = bin_duration
         self.power = np.zeros(bins)
         self.blocks = np.zeros(bins, dtype=np.int64)
-        self.received = 0
+        self.runs: list[tuple[float, float]] = []
 
-    def add(self, lufs: float | None) -> None:
-        block = self.received
-        self.received += 1
-        # ebur128 reports momentary loudness once a full 400 ms window has been read.
-        if block < round(MOMENTARY_WINDOW / MOMENTARY_STEP) - 1:
+    def add(self, time: float, lufs: float | None) -> None:
+        # Allow timestamp rounding in containers with millisecond time bases.
+        if self.runs and abs(time - self.runs[-1][1]) < MOMENTARY_STEP / 2:
+            start, _ = self.runs[-1]
+            self.runs[-1] = (start, time + MOMENTARY_STEP)
+        else:
+            start = time
+            self.runs.append((start, time + MOMENTARY_STEP))
+
+        # Wait for a full window and place the measurement at its centre.
+        end = time + MOMENTARY_STEP
+        if end - start < MOMENTARY_WINDOW - 0.001:
             return
 
-        # The value printed at frame time t covers t - 0.3 s to t + 0.1 s.
-        centre = (block + 1) * MOMENTARY_STEP - MOMENTARY_WINDOW / 2
-        index = min(int(centre / self.bin_duration), len(self.power) - 1)
+        centre = end - MOMENTARY_WINDOW / 2
+        index = self._bin(centre)
         if lufs is not None and lufs > ABSOLUTE_GATE_LUFS:
             self.power[index] += 10 ** (lufs / 10)
         self.blocks[index] += 1
 
+    def _bin(self, time: float) -> int:
+        return max(0, min(int(time / self.bin_duration), len(self.power) - 1))
+
     def lufs(self) -> tuple[float | None, ...]:
-        filled = np.flatnonzero(self.blocks)
-        if not len(filled):
-            return (None,) * len(self.power)
+        mean = np.zeros_like(self.power)
+        for start, end in self.runs:
+            if end - start < MOMENTARY_WINDOW - 0.001:
+                continue
+            first = self._bin(start + 1e-9)
+            last = self._bin(end - 1e-9)
+            filled = np.flatnonzero(self.blocks[first : last + 1]) + first
+            if not len(filled):
+                continue
 
-        # A bin without its own block takes the nearest one, as bins can be shorter than 100 ms.
-        indices = np.arange(len(self.power))
-        right = np.minimum(np.searchsorted(filled, indices), len(filled) - 1)
-        left = np.maximum(right - 1, 0)
-        nearest = np.where(indices - filled[left] <= filled[right] - indices, left, right)
-        sources = filled[nearest]
+            # Extend the nearest measurement within this run, leaving gaps empty.
+            indices = np.arange(first, last + 1)
+            right = np.minimum(np.searchsorted(filled, indices), len(filled) - 1)
+            left = np.maximum(right - 1, 0)
+            nearest = np.where(indices - filled[left] <= filled[right] - indices, left, right)
+            sources = filled[nearest]
+            mean[indices] = self.power[sources] / self.blocks[sources]
 
-        mean = self.power[sources] / self.blocks[sources]
         return tuple(
             round(10 * math.log10(power), 1)
             if power > 0 and 10 * math.log10(power) > ABSOLUTE_GATE_LUFS
@@ -197,11 +212,13 @@ def waveform(
 
     rate = max(TRUE_PEAK_RATE, info.sample_rate)
     bin_duration = info.duration / bins
+    # Fill timestamp gaps on the peak branch without changing the loudness measurement.
     graph = ";".join(
         [
             "[0:a:0]asplit=2[loudness][peaks]",
             f"[loudness]{','.join(EBUR128_FILTERS)}[loudness_out]",
-            f"[peaks]aresample={rate},aformat=sample_fmts=flt[peaks_out]",
+            f"[peaks]aresample={rate}:async=1:first_pts=0:min_hard_comp=0.002,"
+            "aformat=sample_fmts=flt[peaks_out]",
         ],
     )
 

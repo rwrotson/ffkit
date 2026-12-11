@@ -15,7 +15,7 @@ waveform_module = importlib.import_module("ffkit.audio.analysis.waveform")
 STEREO_INFO = AudioInfo(duration=1.0, sample_rate=48000, channels=2, codec="pcm_s16le")
 
 
-def _render(path: Path, source: str) -> None:
+def _render(path: Path, source: str, *options: str) -> None:
     subprocess.run(  # noqa: S603 - Fixed FFmpeg fixture command.
         [  # noqa: S607 - FFmpeg is resolved from PATH.
             "ffmpeg",
@@ -25,6 +25,7 @@ def _render(path: Path, source: str) -> None:
             "lavfi",
             "-i",
             source,
+            *options,
             "-y",
             str(path),
         ],
@@ -98,6 +99,37 @@ def test_waveform_places_a_delayed_stereo_onset(tmp_path: Path) -> None:
     assert result.peak_levels()[15] == pytest.approx(0.5, abs=0.01)
 
 
+@pytest.mark.parametrize(
+    ("source", "start", "end"),
+    [
+        ("sine=duration=2:samples_per_frame=4410,asetpts=PTS+2/TB", 2, 4),
+        ("sine=duration=2:samples_per_frame=4410,asetpts=PTS+gte(T\\,1)/TB", 0, 3),
+    ],
+)
+def test_waveform_preserves_container_timestamps(
+    tmp_path: Path,
+    source: str,
+    start: int,
+    end: int,
+) -> None:
+    path = tmp_path / "timeline.mkv"
+    _render(path, f"color=duration=5:size=16x16[out0];{source}[out1]", "-c:a", "pcm_s16le")
+    result = waveform(path, bins=50)
+
+    assert result.bin_duration == pytest.approx(0.1)
+    assert result.loudness == measure_loudness(path)
+    assert max(result.peak_levels()[: start * 10], default=0.0) <= 0.002
+    assert result.momentary_lufs[: start * 10] == (None,) * (start * 10)
+    assert result.peak_levels()[end * 10 :] == (0.0,) * (50 - end * 10)
+    assert result.momentary_lufs[end * 10 :] == (None,) * (50 - end * 10)
+    assert result.peak_levels()[start * 10 + 3] > 0
+    assert result.momentary_lufs[start * 10 + 3] is not None
+    if start == 0:
+        assert result.peak_levels()[11:19] == (0.0,) * 8
+        assert result.momentary_lufs[10:20] == (None,) * 10
+        assert result.momentary_lufs[23] is not None
+
+
 def test_waveform_places_peaks_on_fractional_bin_boundaries(tmp_path: Path) -> None:
     source = tmp_path / "tail.wav"
     _render(source, "aevalsrc=if(gte(t\\,0.9)\\,0.5\\,0):s=48000:d=1")
@@ -165,8 +197,14 @@ def test_waveform_parses_metadata_across_chunks(
     source.touch()
     momentary = ["-120.691"] * 3 + ["-20", "-inf", "-20"]
     lines = [
-        "frame:0    pts:0       pts_time:0",
-        *(f"lavfi.r128.M={value}" for value in momentary),
+        line
+        for index, value in enumerate(momentary)
+        for line in (
+            f"frame:{index} pts:{index * 4800} pts_time:{index / 10}",
+            f"lavfi.r128.M={value}",
+        )
+    ]
+    lines += [
         "lavfi.r128.I=-21.000",
         "lavfi.r128.true_peak=0.500",
     ]
@@ -189,7 +227,7 @@ def test_waveform_parses_metadata_across_chunks(
     assert result.bin_duration == 0.25
     assert result.loudness.lufs == -21.0
     assert result.loudness.true_peak_db == pytest.approx(-6.02, abs=0.01)
-    assert result.momentary_lufs == (-20.0, -23.0, -23.0, -23.0)
+    assert result.momentary_lufs == (-20.0, -23.0, -23.0, None)
     assert result.channels == (
         ChannelPeaks(minimum=(-0.1, -0.2, -0.3, -0.5), maximum=(0.1, 0.2, 0.3, 0.5)),
         ChannelPeaks(minimum=(0.0,) * 4, maximum=(0.05,) * 4),
