@@ -53,6 +53,32 @@ def test_json_usage_errors(args: list[str], message: str) -> None:
     assert message in json.loads(result.stderr)["error"]["message"]
 
 
+@pytest.mark.parametrize("format_args", [["-f", "json"], ["--output-format=json"], ["-Vfjson"]])
+@pytest.mark.parametrize("bad_args", [["--bad", "audio", "probe", "song.wav"], ["--output-format"]])
+def test_json_root_option_errors(format_args: list[str], bad_args: list[str]) -> None:
+    result = runner.invoke(app, [*format_args, *bad_args])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert bad_args[0] in json.loads(result.stderr)["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bad", "-f", "json"],
+        ["-f", "json", "-f", "text", "--bad"],
+        ["-f", "invalid"],
+    ],
+)
+def test_text_root_option_errors(args: list[str]) -> None:
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "Usage:" in result.stderr
+
+
 def test_missing_input_reports_json_error() -> None:
     result = runner.invoke(app, ["--output-format", "json", "audio", "probe", "missing.mp3"])
     assert result.exit_code == 2

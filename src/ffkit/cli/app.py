@@ -4,6 +4,7 @@ from typing import Annotated, Any
 
 import typer
 from pydantic import ValidationError
+from typer._click import Context
 from typer.core import TyperGroup
 
 from ffkit import FFKitError
@@ -17,6 +18,27 @@ log = logging.getLogger(__name__)
 
 class CLIGroup(TyperGroup):
     """Report expected command failures without tracebacks."""
+
+    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        """Report root option errors using the format parsed before the failure."""
+        try:
+            return super().parse_args(ctx, args.copy())
+        except typer.TyperException as error:
+            if ctx.resilient_parsing:
+                raise
+
+            # Resilient parsing returns the options collected before a syntax error.
+            # Run only the parser to avoid invoking option callbacks a second time.
+            ctx.resilient_parsing = True
+            try:
+                options, _, _ = self.make_parser(ctx).parse_args(args)
+            finally:
+                ctx.resilient_parsing = False
+
+            if options.get("output_format") != OutputFormat.json.value:
+                raise
+            report_error(OutputFormat.json, type(error).__name__, error.format_message())
+            raise typer.Exit(error.exit_code) from error
 
     def invoke(self, ctx: Any) -> Any:  # noqa: ANN401 - Typer uses a vendored Click context.
         """Convert input and processing errors to command exits."""

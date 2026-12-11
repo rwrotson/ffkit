@@ -35,7 +35,7 @@ jobs:
 
   # The github-pages environment accepts only v* tags, so manual runs only build the package.
   docs:
-    needs: ci
+    needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
