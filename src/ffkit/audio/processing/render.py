@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -12,10 +13,9 @@ from ffkit._ffmpeg.args import (
 from ffkit._ffmpeg.process import Cancelled, check_cancelled, iter_output
 from ffkit.audio._filters import audio_filters
 from ffkit.audio.analysis.cover import attached_picture_index
-from ffkit.audio.analysis.loudness import measure_true_peak
+from ffkit.audio.analysis.loudness import measure_decoded_peak
 from ffkit.audio.analysis.probe import audio_stream_required, probe
 from ffkit.audio.analysis.silence import resolve_silence_trim
-from ffkit.audio.defaults import MIN_LIMITER_CEILING_DB
 from ffkit.audio.effects import Effects
 from ffkit.audio.encoding import Encoding, Mp3Encoding
 from ffkit.errors import FFmpegError, PeakCeilingError
@@ -23,6 +23,9 @@ from ffkit.runtime import FFmpegRuntime
 
 MAX_ATTEMPTS = 5
 CEILING_MARGIN_DB = 0.2
+
+# The alimiter filter accepts a minimum linear amplitude of 0.0625.
+_MIN_FILTER_CEILING_DB = 20 * math.log10(0.0625)
 
 
 def _command_parts(
@@ -98,9 +101,9 @@ def _next_ceiling(current: float, ceiling: float, peak: float, attempt: int) -> 
     """Lower the limiter ceiling by the measured overshoot, or fail when out of attempts."""
     if attempt == MAX_ATTEMPTS - 1:
         raise PeakCeilingError(f"Encoded true peak {peak:.2f} dBTP exceeds {ceiling:.2f} dBTP")
-    if current <= MIN_LIMITER_CEILING_DB:
+    if current <= _MIN_FILTER_CEILING_DB:
         raise PeakCeilingError("True peak ceiling could not be reached")
-    return max(MIN_LIMITER_CEILING_DB, current - (peak - ceiling) - CEILING_MARGIN_DB)
+    return max(_MIN_FILTER_CEILING_DB, current - (peak - ceiling) - CEILING_MARGIN_DB)
 
 
 def _encode(command: list[str], cancelled: Cancelled | None, *, timeout: float) -> None:
@@ -168,8 +171,11 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
 
         effective_ceiling = ceiling
         for attempt in range(MAX_ATTEMPTS):
-            attempt_effects = effects.replace(limiter_ceiling_db=effective_ceiling)
-            filters = audio_filters(attempt_effects, sample_rate=sample_rate)
+            filters = audio_filters(
+                effects,
+                sample_rate=sample_rate,
+                limiter_ceiling_db=effective_ceiling,
+            )
             command = [*inputs, *(["-af", ",".join(filters)] if filters else [])]
             with audio_stream_required(source, cancelled=cancelled, runtime=runtime):
                 _encode(
@@ -181,7 +187,12 @@ def render(  # noqa: PLR0913 - Render options plus the keyword-only FFmpeg runti
             if ceiling is None or effective_ceiling is None:
                 break
             check_cancelled(cancelled)
-            peak = measure_true_peak(temporary, cancelled=cancelled, runtime=runtime)
+            peak = measure_decoded_peak(
+                temporary,
+                cancelled=cancelled,
+                runtime=runtime,
+                demuxer=encoding.muxer,
+            )
             if peak is None:
                 raise FFmpegError("Could not measure encoded true peak")
             if peak <= ceiling:

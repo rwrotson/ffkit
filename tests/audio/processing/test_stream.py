@@ -51,6 +51,23 @@ def test_stream_renders_and_seeks(make_tone: Callable[..., None], tmp_path: Path
     assert len(pcm(seeked)) < len(pcm(rendered.read_bytes()))
 
 
+def test_stream_keeps_source_after_chdir(
+    make_tone: Callable[..., None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.wav"
+    make_tone(source, duration=0.5)
+    monkeypatch.chdir(tmp_path)
+    chunks = stream(source.name)
+
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+
+    assert pcm(b"".join(chunks))
+
+
 def test_stream_seeks_within_late_trim_interval(
     make_tone: Callable[..., None],
     tmp_path: Path,

@@ -28,7 +28,6 @@ from ffkit.audio import (
     stream,
 )
 from ffkit.audio._filters import audio_filters
-from ffkit.audio.defaults import MIN_LIMITER_CEILING_DB
 from ffkit.audio.library import safe_name
 
 render_module = importlib.import_module("ffkit.audio.processing.render")
@@ -163,9 +162,18 @@ def test_render_trims_edges_without_reversing_audio(
     )
     effects = Effects(trim_start=0.5, trim_end=4.5, trim_silence=True)
 
-    def checked_filters(current: Effects, *, sample_rate: int | None = None) -> list[str]:
+    def checked_filters(
+        current: Effects,
+        *,
+        sample_rate: int | None = None,
+        limiter_ceiling_db: float | None = None,
+    ) -> list[str]:
         assert not current.trim_silence
-        return audio_filters(current, sample_rate=sample_rate)
+        return audio_filters(
+            current,
+            sample_rate=sample_rate,
+            limiter_ceiling_db=limiter_ceiling_db,
+        )
 
     monkeypatch.setattr(render_module, "audio_filters", checked_filters)
 
@@ -251,6 +259,19 @@ def test_render_limiter_checks_encoded_peak(make_tone: Callable[..., None], tmp_
     assert peak <= -0.99
 
 
+def test_render_verifies_short_mp3(
+    make_tone: Callable[..., None],
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "short.wav"
+    make_tone(source, duration=0.075)
+    target = tmp_path / "short.mp3"
+
+    render(source, target, effects=LIMITED)
+
+    assert target.stat().st_size > 0
+
+
 def test_render_retries_from_source(
     make_tone: Callable[..., None],
     tmp_path: Path,
@@ -260,7 +281,11 @@ def test_render_retries_from_source(
     make_tone(source, duration=1)
     target = tmp_path / "out.mp3"
     measured = iter([0.0, -2.0])
-    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: next(measured))
+    monkeypatch.setattr(
+        render_module,
+        "measure_decoded_peak",
+        lambda path, **kwargs: next(measured),
+    )
     commands: list[Sequence[str]] = []
 
     def record(command: Sequence[str], **kwargs: Any) -> Iterator[bytes]:  # noqa: ANN401
@@ -275,13 +300,13 @@ def test_render_retries_from_source(
     assert target.exists()
 
     target.write_bytes(b"existing")
-    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: 0.0)
+    monkeypatch.setattr(render_module, "measure_decoded_peak", lambda path, **kwargs: 0.0)
     with pytest.raises(PeakCeilingError, match="exceeds"):
         render(source, target, effects=LIMITED)
     assert target.read_bytes() == b"existing"
 
 
-def test_render_retries_at_minimum_limiter_ceiling(
+def test_render_retries_below_public_limiter_minimum(
     make_tone: Callable[..., None],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -289,8 +314,12 @@ def test_render_retries_at_minimum_limiter_ceiling(
     source = tmp_path / "source.wav"
     make_tone(source, duration=1)
     target = tmp_path / "out.mp3"
-    measured = iter([-19.7, -20.0])
-    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: next(measured))
+    measured = iter([-19.9, -20.1])
+    monkeypatch.setattr(
+        render_module,
+        "measure_decoded_peak",
+        lambda path, **kwargs: next(measured),
+    )
     commands: list[Sequence[str]] = []
 
     def record(command: Sequence[str], **kwargs: Any) -> Iterator[bytes]:  # noqa: ANN401
@@ -298,11 +327,11 @@ def test_render_retries_at_minimum_limiter_ceiling(
         return iter_output(command, **kwargs)
 
     monkeypatch.setattr(render_module, "iter_output", record)
-    render(source, target, effects=Effects(limiter_ceiling_db=-19.8))
+    render(source, target, effects=Effects(limiter_ceiling_db=-20))
 
     assert target.exists()
     assert len(commands) == 2
-    expected = ",".join(audio_filters(Effects(limiter_ceiling_db=MIN_LIMITER_CEILING_DB)))
+    expected = "alimiter=limit=0.09660509:level=false:latency=true"
     assert commands[-1][commands[-1].index("-af") + 1] == expected
 
 
@@ -442,12 +471,12 @@ def test_render_rejects_unmeasurable_or_unreachable_peak(
     target = tmp_path / "out.mp3"
     target.write_bytes(b"existing")
 
-    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: None)
+    monkeypatch.setattr(render_module, "measure_decoded_peak", lambda path, **kwargs: None)
     with pytest.raises(FFmpegError, match="Could not measure encoded true peak"):
         render(source, target, effects=LIMITED)
     assert target.read_bytes() == b"existing"
 
-    monkeypatch.setattr(render_module, "measure_true_peak", lambda path, **kwargs: 30.0)
+    monkeypatch.setattr(render_module, "measure_decoded_peak", lambda path, **kwargs: 30.0)
     with pytest.raises(PeakCeilingError, match="ceiling could not be reached"):
         render(source, target, effects=LIMITED)
     assert target.read_bytes() == b"existing"

@@ -3,7 +3,12 @@ from ffkit.audio.defaults import LOUDNORM_RANGE, LOUDNORM_TRUE_PEAK_DB
 from ffkit.audio.effects import Effects
 
 
-def audio_filters(effects: Effects, *, sample_rate: int | None = None) -> list[str]:
+def audio_filters(
+    effects: Effects,
+    *,
+    sample_rate: int | None = None,
+    limiter_ceiling_db: float | None = None,
+) -> list[str]:
     """Build the FFmpeg audio filter chain for effects; ``trim_silence`` must be resolved first.
 
     ``sample_rate`` restores the source rate after loudness normalization, which outputs 192 kHz.
@@ -27,7 +32,7 @@ def audio_filters(effects: Effects, *, sample_rate: int | None = None) -> list[s
         if sample_rate is not None:
             filters.append(f"aresample={sample_rate}")
 
-    ceiling = effects.limiter_ceiling_db
+    ceiling = effects.limiter_ceiling_db if limiter_ceiling_db is None else limiter_ceiling_db
     if ceiling is not None:
         filters.append(f"alimiter=limit={10 ** (ceiling / 20):.8f}:level=false:latency=true")
 

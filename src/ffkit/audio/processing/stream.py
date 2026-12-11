@@ -76,7 +76,7 @@ def stream(  # noqa: PLR0913 - Stream options plus the keyword-only FFmpeg runti
     if not 0 <= start < math.inf:
         raise InvalidInputError("Stream start must not be negative or nonfinite")
     return _stream(
-        existing_file(source),
+        existing_file(source).absolute(),
         effects or Effects(),
         start,
         encoding,

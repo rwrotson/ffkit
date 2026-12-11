@@ -14,7 +14,7 @@ MAX_SILENCE_PADDING = 1
 DEFAULT_TARGET_LUFS = -14
 DEFAULT_PEAK_CEILING_DB = -1
 
-# Lowest limiter ceiling accepted by effects and reached by render retries.
+# Lowest public limiter ceiling accepted by effects.
 MIN_LIMITER_CEILING_DB = -20
 
 DEFAULT_WAVEFORM_BINS = 400

@@ -55,7 +55,24 @@ def measure_true_peak(
     runtime: FFmpegRuntime = FFmpegRuntime(),
 ) -> float | None:
     """Measure true peak, including negative infinity for digital silence."""
-    report, _ = _measure_report(source, (), cancelled=cancelled, runtime=runtime)
+    return measure_decoded_peak(source, cancelled=cancelled, runtime=runtime)
+
+
+def measure_decoded_peak(
+    source: StrPath,
+    *,
+    cancelled: Cancelled | None,
+    runtime: FFmpegRuntime,
+    demuxer: str | None = None,
+) -> float | None:
+    """Measure decoded true peak with an optional known input format."""
+    report, _ = _measure_report(
+        source,
+        (),
+        cancelled=cancelled,
+        runtime=runtime,
+        demuxer=demuxer,
+    )
     return report.decoded_peak_db()
 
 
@@ -65,6 +82,7 @@ def _measure_report(
     *,
     cancelled: Cancelled | None,
     runtime: FFmpegRuntime,
+    demuxer: str | None = None,
 ) -> tuple[Report, tuple[int, int, int]]:
     source = existing_file(source)
     fingerprint = source_fingerprint(source)
@@ -76,6 +94,7 @@ def _measure_report(
         "-nostats",
         "-loglevel",
         "info",
+        *(["-f", demuxer] if demuxer is not None else []),
         "-i",
         media_path(source),
         "-map",
