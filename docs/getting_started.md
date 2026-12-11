@@ -96,6 +96,8 @@ render("song.flac", "song-quiet.mp3", effects=effects.replace(gain_db=-3), runti
 - `trim_silence` and `detect_trim_bounds()` share one detector: 20 ms RMS windows of the loudest
   channel against a threshold relative to full scale or to the loudest window, with padding kept at
   trimmed edges. Pass bounds from `detect_trim_bounds()` as trims to avoid a scan per `stream()`.
+  An audio range shorter than 20 ms uses the RMS of its available samples. A window at the
+  threshold counts as audible unless the range is digitally silent.
 - `detect_trim_bounds()` and `waveform()` accept an earlier `AudioInfo` as `info=` instead of
   probing again.
 - FFmpeg runs have a 15-minute deadline by default (`process_timeout`); `stream()` instead fails

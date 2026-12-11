@@ -86,6 +86,30 @@ def test_tempo_respects_cancellation(make_tone: Callable[..., None], tmp_path: P
         estimate_tempo(source, cancelled=lambda: True)
 
 
+def test_tempo_checks_cancellation_after_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tempo_module, "_onset_strength", lambda *args, **kwargs: np.zeros(0))
+    Path("empty.wav").touch()
+
+    with pytest.raises(CancelledError):
+        estimate_tempo("empty.wav", cancelled=lambda: True)
+
+
+def test_tempo_checks_cancellation_between_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    onsets = np.zeros(tempo_module.WINDOW + tempo_module.WINDOW_HOP)
+    finished_window = False
+
+    def window_tempo(_section: np.typing.NDArray[np.float64]) -> None:
+        nonlocal finished_window
+        finished_window = True
+
+    monkeypatch.setattr(tempo_module, "_onset_strength", lambda *args, **kwargs: onsets)
+    monkeypatch.setattr(tempo_module, "_window_tempo", window_tempo)
+    Path("input.wav").touch()
+
+    with pytest.raises(CancelledError):
+        estimate_tempo("input.wav", cancelled=lambda: finished_window)
+
+
 def test_tempo_of_source_without_decoded_audio(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tempo_module, "iter_output", lambda *args, **kwargs: iter(()))
     Path("empty.wav").write_bytes(b"")

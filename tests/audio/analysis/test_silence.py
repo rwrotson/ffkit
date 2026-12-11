@@ -203,12 +203,27 @@ def test_trim_bounds_relative_to_peak(tmp_path: Path) -> None:
     assert 0.98 <= bounds.start <= 1.0
 
 
+def test_trim_bounds_accept_zero_db_relative_to_peak(tmp_path: Path) -> None:
+    source = make_audio(tmp_path / "tone.wav", TONE)
+
+    bounds = detect_trim_bounds(source, threshold_reference="peak", threshold_db=0)
+
+    assert bounds == TrimBounds(start=0.0)
+
+
+@pytest.mark.parametrize("frames", [480, 481, 959, 960])
+def test_trim_bounds_use_actual_frames_for_short_input(tmp_path: Path, frames: int) -> None:
+    source = make_audio(tmp_path / "short.wav", f"aevalsrc=0.5:s=48000,atrim=end_sample={frames}")
+
+    assert detect_trim_bounds(source, threshold_db=-8) == TrimBounds(start=0.0)
+
+
 def test_trim_rejects_all_silence(tmp_path: Path) -> None:
     source = make_audio(tmp_path / "silent.wav", SILENCE)
     with pytest.raises(SilentAudioError, match="no audible audio"):
         detect_trim_bounds(source)
     with pytest.raises(SilentAudioError):
-        detect_trim_bounds(source, threshold_reference="peak")
+        detect_trim_bounds(source, threshold_reference="peak", threshold_db=0)
 
 
 def test_trim_bounds_reject_invalid_options(tmp_path: Path) -> None:
@@ -283,7 +298,7 @@ def test_level_meter_handles_short_and_empty_input() -> None:
     meter.feed(np.full(4, 0.5, dtype="<f4").tobytes())
     levels = meter.finish()
     assert meter.frames == 4
-    assert levels.tolist() == [pytest.approx(4 * 0.25 / 10)]
+    assert levels.tolist() == [pytest.approx(0.25)]
     span = silence_module._audible_span(
         levels,
         threshold_db=-50,

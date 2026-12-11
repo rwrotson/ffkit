@@ -58,7 +58,7 @@ class _LevelMeter:
             self._add(np.frombuffer(data[:complete], dtype="<f4"))
 
     def finish(self) -> Levels:
-        """Return window levels; a trailing partial block is divided by the full block size."""
+        """Return window levels, using the decoded frame count for a short source."""
         frame_bytes = self.channels * 4
         complete = len(self._pending) // frame_bytes * frame_bytes
         if complete:
@@ -71,9 +71,13 @@ class _LevelMeter:
         if not self._windows:
             if self._previous is None:
                 return np.zeros(0)
-            # A source shorter than one window has a single, one-block window.
-            return np.asarray([self._previous.max() / self.block_frames])
-        return np.concatenate(self._windows)
+            return np.asarray([self._previous.max() / self.frames])
+
+        levels = np.concatenate(self._windows)
+        window_frames = WINDOW_BLOCKS * self.block_frames
+        if self.frames < window_frames:
+            levels *= window_frames / self.frames
+        return levels
 
     def _add(self, samples: npt.NDArray[np.float32]) -> None:
         blocks = samples.astype(np.float64).reshape(-1, self.block_frames, self.channels)
@@ -95,13 +99,13 @@ def _audible_span(
     block_seconds: float,
     decoded: float,
 ) -> tuple[float, float] | None:
-    """Return the start of the first and the end of the last window above the threshold."""
+    """Return the start of the first and the end of the last window at or above the threshold."""
     peak = float(levels.max()) if len(levels) else 0.0
     if peak == 0:
         return None
 
     base = peak if reference == "peak" else 1.0
-    audible = np.flatnonzero(levels > base * 10 ** (threshold_db / 10))
+    audible = np.flatnonzero(levels >= base * 10 ** (threshold_db / 10))
     if not len(audible):
         return None
     return (

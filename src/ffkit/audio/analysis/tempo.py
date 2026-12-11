@@ -7,7 +7,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
 
 from ffkit._ffmpeg.args import StrPath, existing_file, media_path
-from ffkit._ffmpeg.process import Cancelled, iter_output
+from ffkit._ffmpeg.process import Cancelled, check_cancelled, iter_output
 from ffkit.audio.analysis.probe import audio_stream_required
 from ffkit.runtime import FFmpegRuntime
 
@@ -44,6 +44,7 @@ MIN_ACF_ENERGY = 1e-9
 
 # Window tempi added to the histogram at once, which bounds its temporary grid-by-tempi array.
 HISTOGRAM_CHUNK = 1024
+CANCEL_CHECK_INTERVAL = 128
 
 
 class TempoSegment(BaseModel):
@@ -68,10 +69,13 @@ def estimate_tempo(
     Tzanetakis (2014), with a log-normal tempo prior for the octave decision.
     """
     onsets = _onset_strength(existing_file(source), cancelled=cancelled, runtime=runtime)
-    windows = _window_tempi(onsets)
+    check_cancelled(cancelled)
+    windows = _window_tempi(onsets, cancelled=cancelled)
+    check_cancelled(cancelled)
     if not windows:
         return ()
-    return _segments(windows, _global_tempo(windows))
+    tempo = _global_tempo(windows, cancelled=cancelled)
+    return _segments(windows, tempo, cancelled=cancelled)
 
 
 def _onset_strength(
@@ -135,7 +139,11 @@ def _lowpass() -> FloatArray:
     return kernel / kernel.sum()
 
 
-def _window_tempi(onsets: FloatArray) -> list[tuple[float, float, FloatArray]]:
+def _window_tempi(
+    onsets: FloatArray,
+    *,
+    cancelled: Cancelled | None = None,
+) -> list[tuple[float, float, FloatArray]]:
     """Return the center time, tempo, and short-lag normalized ACF of each periodic window."""
     size = min(WINDOW, len(onsets))
     if size < MIN_WINDOW:
@@ -143,6 +151,7 @@ def _window_tempi(onsets: FloatArray) -> list[tuple[float, float, FloatArray]]:
 
     windows: list[tuple[float, float, FloatArray]] = []
     for start in range(0, len(onsets) - size + 1, WINDOW_HOP):
+        check_cancelled(cancelled)
         section = onsets[start : start + size]
         result = _window_tempo(section)
         if result is not None:
@@ -213,28 +222,38 @@ def _pulse_scores(section: FloatArray, periods: FloatArray) -> FloatArray:
     return total
 
 
-def _global_tempo(windows: list[tuple[float, float, FloatArray]]) -> float:
+def _global_tempo(
+    windows: list[tuple[float, float, FloatArray]],
+    *,
+    cancelled: Cancelled | None,
+) -> float:
     """Pick the histogram peak of window tempi in the octave chosen by ``_octave``."""
     tempi = np.array([bpm for _, bpm, _ in windows])
     grid = np.arange(MIN_BPM, MAX_BPM + 0.05, 0.1)
     histogram = np.zeros(len(grid))
     for first in range(0, len(tempi), HISTOGRAM_CHUNK):
+        check_cancelled(cancelled)
         chunk = tempi[first : first + HISTOGRAM_CHUNK]
         distances = (grid[:, np.newaxis] - chunk) / HISTOGRAM_WIDTH
         histogram += np.exp(-0.5 * distances**2).sum(axis=1)
     peak = float(grid[np.argmax(histogram)])
     near = tempi[np.abs(tempi - peak) <= HISTOGRAM_WIDTH * 2]
-    return _octave(windows, float(np.median(near)) if len(near) else peak)
+    return _octave(windows, float(np.median(near)) if len(near) else peak, cancelled=cancelled)
 
 
-def _octave(windows: list[tuple[float, float, FloatArray]], tempo: float) -> float:
+def _octave(
+    windows: list[tuple[float, float, FloatArray]],
+    tempo: float,
+    *,
+    cancelled: Cancelled | None = None,
+) -> float:
     """Choose among half, single, and double ``tempo`` by autocorrelation support and prior."""
     candidates = [
         tempo * factor
         for factor in (0.5, 1.0, 2.0)
         if OCTAVE_MIN_BPM <= tempo * factor <= OCTAVE_MAX_BPM
     ]
-    support = [_support(windows, candidate) for candidate in candidates]
+    support = [_support(windows, candidate, cancelled=cancelled) for candidate in candidates]
     scores = [
         value * math.exp(-0.5 * (math.log2(candidate / PRIOR_BPM) / PRIOR_OCTAVES) ** 2)
         for candidate, value in zip(candidates, support, strict=True)
@@ -242,18 +261,34 @@ def _octave(windows: list[tuple[float, float, FloatArray]], tempo: float) -> flo
     return candidates[scores.index(max(scores))]
 
 
-def _support(windows: list[tuple[float, float, FloatArray]], bpm: float) -> float:
+def _support(
+    windows: list[tuple[float, float, FloatArray]],
+    bpm: float,
+    *,
+    cancelled: Cancelled | None,
+) -> float:
     """Return the mean autocorrelation of the windows at the period of ``bpm``."""
     lag = _lag(bpm)
-    values = [float(np.interp(lag, np.arange(len(acf)), acf, right=0.0)) for _, _, acf in windows]
+    values: list[float] = []
+    for index, (_, _, acf) in enumerate(windows):
+        if index % CANCEL_CHECK_INTERVAL == 0:
+            check_cancelled(cancelled)
+        values.append(float(np.interp(lag, np.arange(len(acf)), acf, right=0.0)))
     return max(0.0, sum(values) / len(values))
 
 
-def _segment_bounds(tempi: list[float], smoothed: list[float]) -> list[int]:
+def _segment_bounds(
+    tempi: list[float],
+    smoothed: list[float],
+    *,
+    cancelled: Cancelled | None = None,
+) -> list[int]:
     bounds = [0]
     lower = [tempi[0]]
     upper: list[float] = []
     for index in range(1, len(smoothed)):
+        if index % CANCEL_CHECK_INTERVAL == 0:
+            check_cancelled(cancelled)
         reference = lower[0] if len(lower) > len(upper) else (lower[0] + upper[0]) / 2
         hold = smoothed[index : index + TEMPO_MIN_HOLD]
         if (
@@ -276,26 +311,34 @@ def _segment_bounds(tempi: list[float], smoothed: list[float]) -> list[int]:
 def _segments(
     windows: list[tuple[float, float, FloatArray]],
     tempo: float,
+    *,
+    cancelled: Cancelled | None = None,
 ) -> tuple[TempoSegment, ...]:
     """Split folded window tempi into segments at sustained tempo changes."""
     times = [time for time, _, _ in windows]
     tempi = [_fold(bpm, tempo) for _, bpm, _ in windows]
     half = SMOOTHING // 2
-    smoothed = [float(np.median(tempi[max(0, i - half) : i + half + 1])) for i in range(len(tempi))]
+    smoothed: list[float] = []
+    for index in range(len(tempi)):
+        if index % CANCEL_CHECK_INTERVAL == 0:
+            check_cancelled(cancelled)
+        smoothed.append(float(np.median(tempi[max(0, index - half) : index + half + 1])))
 
-    bounds = _segment_bounds(tempi, smoothed)
+    bounds = _segment_bounds(tempi, smoothed, cancelled=cancelled)
     segments: list[TempoSegment] = []
     for number, first in enumerate(bounds):
+        check_cancelled(cancelled)
         last = bounds[number + 1] if number + 1 < len(bounds) else len(tempi)
         part = np.array(tempi[first:last])
         local = tempo if len(bounds) == 1 else float(np.median(part))
-        octave = _octave(windows[first:last], local) / local
+        octave = _octave(windows[first:last], local, cancelled=cancelled) / local
         part *= octave
         bpm = round(local * octave)
         confidence = float(np.mean(np.abs(part - bpm) <= bpm * AGREEMENT))
         start = 0.0 if number == 0 else round(times[first], 1)
         segments.append(TempoSegment(start=start, bpm=bpm, confidence=round(confidence, 2)))
 
+    check_cancelled(cancelled)
     if max(segment.confidence or 0 for segment in segments) < TEMPO_MIN_CONFIDENCE:
         return ()
     return tuple(segments)
