@@ -43,7 +43,7 @@ def test_extract_cover_timeout_removes_partial_file(
         raise FFmpegTimeoutError("timed out", command=command)
 
     target.write_bytes(b"previous cover")
-    monkeypatch.setattr("ffkit.audio.analysis.cover.run", time_out)
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", time_out)
 
     with pytest.raises(FFmpegTimeoutError):
         extract_cover(Path("source.mp3"), target)

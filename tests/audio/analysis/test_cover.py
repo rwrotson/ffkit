@@ -29,8 +29,9 @@ def test_embedded_cover_rejects_empty_extraction(
 ) -> None:
     source = tmp_path / "source.mp3"
     source.touch()
-    outputs = iter([b'{"streams":[{"index":1,"disposition":{"attached_pic":1}}]}', b""])
-    monkeypatch.setattr("ffkit.audio.analysis.cover.run", lambda *args, **kwargs: next(outputs))
+    report = b'{"streams":[{"index":1,"disposition":{"attached_pic":1}}]}'
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: report)
+    monkeypatch.setattr("ffkit.audio.analysis.cover.run", lambda *args, **kwargs: b"")
 
     with pytest.raises(FFmpegError, match="Could not decode embedded cover"):
         embedded_cover(source)
@@ -70,3 +71,19 @@ def test_video_track_is_not_a_cover(make_video: Callable[..., None], tmp_path: P
     make_video(source)
 
     assert embedded_cover(source) is None
+
+
+@pytest.mark.parametrize("index", ["null", "-1", "true"])
+def test_embedded_cover_rejects_invalid_picture_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    index: str,
+) -> None:
+    source = tmp_path / "source.mp3"
+    source.touch()
+    report = f'{{"streams":[{{"index":{index},"disposition":{{"attached_pic":1}}}}]}}'
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: report.encode())
+
+    with pytest.raises(FFmpegError, match="Invalid picture index") as error:
+        embedded_cover(source)
+    assert error.value.command[-1] == str(source)

@@ -1,4 +1,3 @@
-import json
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -6,7 +5,8 @@ from contextlib import contextmanager
 from pydantic import BaseModel, ConfigDict, Field
 
 from ffkit._ffmpeg.args import StrPath, existing_file, media_path
-from ffkit._ffmpeg.process import Cancelled, run
+from ffkit._ffmpeg.probe import run_probe
+from ffkit._ffmpeg.process import Cancelled
 from ffkit.errors import FFmpegProcessError, NoAudioError
 from ffkit.runtime import FFmpegRuntime
 
@@ -58,7 +58,7 @@ def probe(
         "json",
         media_path(existing_file(source)),
     ]
-    report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
+    report = run_probe(command, timeout=runtime.process_timeout, cancelled=cancelled)
     streams = report.get("streams", [])
     audio_stream = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
     sample_rate = _int(audio_stream.get("sample_rate")) if audio_stream else None
@@ -75,12 +75,15 @@ def probe(
     stream_tags = {
         str(key).lower(): str(value) for key, value in audio_stream.get("tags", {}).items()
     }
+    bit_rate = _int(audio_stream.get("bit_rate"))
+    if bit_rate is None and len(streams) == 1:
+        bit_rate = _int(info.get("bit_rate"))
     return AudioInfo(
         duration=duration,
         sample_rate=sample_rate,
         channels=channels,
         codec=str(audio_stream.get("codec_name", "")),
-        bit_rate=_int(audio_stream.get("bit_rate")) or _int(info.get("bit_rate")),
+        bit_rate=bit_rate,
         has_cover=any(stream.get("disposition", {}).get("attached_pic") == 1 for stream in streams),
         tags={**format_tags, **stream_tags},
     )
@@ -104,7 +107,7 @@ def _has_audio_stream(
         media_path(source),
     ]
     try:
-        report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
+        report = run_probe(command, timeout=runtime.process_timeout, cancelled=cancelled)
     except FFmpegProcessError:
         return None
     return bool(report.get("streams"))

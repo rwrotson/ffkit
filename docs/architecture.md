@@ -87,6 +87,9 @@ Audio effects are non-destructive: the source path is always the original file, 
 stream applies the current effects to that source. Changing an effect must never use a previous
 render as input. Effect trim positions are relative to the original file.
 
+`probe()` reports the first audio stream's bit rate when available. With a single audio stream
+and no other streams, it can use the container bit rate as an approximation.
+
 ## Import-time behaviour
 
 `import ffkit` does not read the environment or `.env`, configure logging or structlog, add handlers outside the `ffkit` logger, or perform I/O. `tests/test_package.py` checks this in a fresh interpreter.

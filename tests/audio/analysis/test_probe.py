@@ -5,8 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from ffkit import CancelledError, FFmpegProcessError, NoAudioError, SourceNotFoundError
-from ffkit.audio import detect_trim_bounds, estimate_tempo, measure_loudness, probe, render, stream
+from ffkit import CancelledError, FFmpegError, FFmpegProcessError, NoAudioError, SourceNotFoundError
+from ffkit.audio import (
+    detect_trim_bounds,
+    embedded_cover,
+    estimate_tempo,
+    measure_loudness,
+    probe,
+    render,
+    stream,
+)
 
 STREAM = {"codec_type": "audio", "codec_name": "pcm_s16le", "sample_rate": "44100", "channels": 1}
 
@@ -53,6 +61,38 @@ def test_probe_prefers_first_audio_duration_in_video(tmp_path: Path) -> None:
     assert probe(source).duration == pytest.approx(1.0, abs=0.05)
 
 
+def test_probe_does_not_report_video_container_bitrate_for_opus(tmp_path: Path) -> None:
+    source = tmp_path / "opus-with-video.mkv"
+    subprocess.run(  # noqa: S603 - Fixed FFmpeg fixture command.
+        [  # noqa: S607 - FFmpeg is resolved from PATH.
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=64x64:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "32k",
+            str(source),
+        ],
+        check=True,
+    )
+
+    info = probe(source)
+
+    assert info.codec == "opus"
+    assert info.bit_rate is None
+
+
 @pytest.mark.parametrize("stream_duration", [None, "N/A", "NaN", "inf", "0"])
 def test_probe_uses_container_duration_as_fallback(
     tmp_path: Path,
@@ -63,7 +103,7 @@ def test_probe_uses_container_duration_as_fallback(
     source.touch()
     stream = STREAM if stream_duration is None else {**STREAM, "duration": stream_duration}
     result = json.dumps({"streams": [stream], "format": {"duration": "2"}}).encode()
-    monkeypatch.setattr("ffkit.audio.analysis.probe.run", lambda *args, **kwargs: result)
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: result)
 
     assert probe(source).duration == 2.0
 
@@ -108,7 +148,7 @@ def test_probe_tag_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         "format": {"duration": "1", "tags": {"title": "Container", "album": "Album"}},
     }
     result = json.dumps(report).encode()
-    monkeypatch.setattr("ffkit.audio.analysis.probe.run", lambda *args, **kwargs: result)
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: result)
 
     tags = probe(source).tags
     assert tags == {"title": "Stream", "artist": "Singer", "album": "Album"}
@@ -133,7 +173,7 @@ def test_probe_rejects_missing_audio_stream(
     source = tmp_path / "video.mp4"
     source.write_bytes(b"x")
     result = json.dumps({"streams": [{"codec_type": "video"}], "format": {}}).encode()
-    monkeypatch.setattr("ffkit.audio.analysis.probe.run", lambda *args, **kwargs: result)
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: result)
 
     with pytest.raises(NoAudioError, match="no decodable audio"):
         probe(source)
@@ -143,7 +183,7 @@ def test_probe_rejects_zero_duration(tmp_path: Path, monkeypatch: pytest.MonkeyP
     source = tmp_path / "zero.wav"
     source.write_bytes(b"x")
     result = json.dumps({"streams": [STREAM], "format": {"duration": "0"}}).encode()
-    monkeypatch.setattr("ffkit.audio.analysis.probe.run", lambda *args, **kwargs: result)
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: result)
 
     with pytest.raises(NoAudioError, match="measurable audio duration"):
         probe(source)
@@ -196,7 +236,7 @@ def test_probe_rejects_stream_without_sample_rate(
     source.touch()
     report = {"streams": [stream], "format": {"duration": "1"}}
     monkeypatch.setattr(
-        "ffkit.audio.analysis.probe.run",
+        "ffkit._ffmpeg.probe.run",
         lambda *args, **kwargs: json.dumps(report).encode(),
     )
 
@@ -250,3 +290,62 @@ def test_unreadable_source_keeps_ffmpeg_error(tmp_path: Path) -> None:
     with pytest.raises(FFmpegProcessError) as error:
         measure_loudness(source)
     assert not isinstance(error.value, NoAudioError)
+
+
+@pytest.mark.parametrize(
+    ("other_streams", "stream_rate", "expected"),
+    [
+        ([], {}, 32000),
+        ([{"codec_type": "video"}], {}, None),
+        ([STREAM], {}, None),
+        ([{"codec_type": "video"}], {"bit_rate": "24000"}, 24000),
+    ],
+)
+def test_probe_limits_container_bitrate_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    other_streams: list[dict[str, object]],
+    stream_rate: dict[str, str],
+    expected: int | None,
+) -> None:
+    source = tmp_path / "source.mkv"
+    source.touch()
+    report = {
+        "streams": [{**STREAM, **stream_rate}, *other_streams],
+        "format": {"duration": "1", "bit_rate": "32000"},
+    }
+    result = json.dumps(report).encode()
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: result)
+
+    assert probe(source).bit_rate == expected
+
+
+@pytest.mark.parametrize("operation", [probe, embedded_cover, measure_loudness])
+@pytest.mark.parametrize(
+    "report",
+    [
+        b"",
+        b"\xff",
+        b"[]",
+        b'{"streams":null}',
+        b'{"streams":[null]}',
+        b'{"streams":[{"tags":null}]}',
+        b'{"streams":[{"disposition":null}]}',
+        b'{"format":null}',
+        b'{"format":{"tags":[]}}',
+    ],
+)
+def test_unusable_probe_report_raises_ffmpeg_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: Callable[[Path], object],
+    report: bytes,
+) -> None:
+    source = tmp_path / "broken.wav"
+    source.touch()
+    monkeypatch.setattr("ffkit._ffmpeg.probe.run", lambda *args, **kwargs: report)
+
+    with pytest.raises(FFmpegError, match="Invalid FFprobe JSON report") as error:
+        operation(source)
+    assert Path(error.value.command[0]).name == "ffprobe"
+    assert error.value.command[-1] == str(source)

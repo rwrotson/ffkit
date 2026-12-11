@@ -1,6 +1,5 @@
-import json
-
 from ffkit._ffmpeg.args import StrPath, existing_file, media_path
+from ffkit._ffmpeg.probe import run_probe
 from ffkit._ffmpeg.process import Cancelled, run
 from ffkit.errors import FFmpegError
 from ffkit.runtime import FFmpegRuntime
@@ -28,10 +27,13 @@ def attached_picture_index(
         "json",
         media_path(existing_file(source)),
     ]
-    report = json.loads(run(command, timeout=runtime.process_timeout, cancelled=cancelled))
+    report = run_probe(command, timeout=runtime.process_timeout, cancelled=cancelled)
     for stream in report.get("streams", []):
         if stream.get("disposition", {}).get("attached_pic") == 1:
-            return int(stream["index"])
+            index = stream.get("index")
+            if type(index) is not int or index < 0:
+                raise FFmpegError("Invalid picture index in FFprobe report", command=command)
+            return index
     return None
 
 
