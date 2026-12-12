@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.3.2 (2026-12-12)
+
+### Fix
+
+- align waveform bins with source timestamps
+- verify render peaks and pin stream source paths
+- validate probe reports and report audio bit rates
+- handle silence boundaries and cancel tempo analysis
+- preserve JSON usage errors and gate release docs
+
 ## v0.3.1 (2026-12-11)
 
 ### Fix
